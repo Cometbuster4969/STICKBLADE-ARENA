@@ -56,7 +56,10 @@ Frontend tests are Vitest + jsdom + Testing Library, scoped to the voting
 surface (`stickblade-web/tests/VotePanel.test.js`). They exist to catch a
 leak path the backend suite cannot see: a model name reaching the DOM through
 text or an `aria-label` before the vote. Run them with `npm test` in
-`stickblade-web`; CI runs them on Node 20 and 22.
+`stickblade-web`; CI runs them on Node 22 and 24. **Node 22.12+ is
+required** — vitest 5 and jsdom 31 both dropped Node 20, so `npm test`
+does not run there (the Next.js build itself still works on older
+runtimes).
 
 ## Offline tools
 
