@@ -25,6 +25,8 @@ service-account*.json
 # Arena runtime data (SQLite DB + stored replays + turn logs) is created
 # wherever the backend runs — never commit it.
 arena_data/
+# Rendered social clips (tools/clip_make.py) — media, not source.
+clips/
 *.db
 *.sqlite
 *.sqlite3

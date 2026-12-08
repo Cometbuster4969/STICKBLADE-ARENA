@@ -61,6 +61,10 @@ required** — vitest 5 and jsdom 31 both dropped Node 20, so `npm test`
 does not run there (the Next.js build itself still works on older
 runtimes).
 
+Frontend clips (Reels/Shorts) are a separate, offline pipeline:
+`docs/CLIP_PIPELINE.md` — `python tools/clip_make.py <replays> --dry-run`
+ranks a replay corpus without rendering anything.
+
 ## Offline tools
 
 `tools/run_match.py` is the single entry point:

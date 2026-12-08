@@ -225,6 +225,16 @@ STICKBLADE-ARENA/
 │   └── public/
 │       └── player.js              # canvas replay engine (SINGLE SOURCE)
 │
+├── tools/                         # offline tooling (no server needed)
+│   ├── clip_pick.py               # score replays, find beats, write the
+│   │                              #   headline/caption; REFUSES blind
+│   │                              #   matches until they have been voted
+│   ├── clip_replay.py             # replay parsing + frame timeline
+│   ├── clip_render.py             # pygame -> ffmpeg: 1080x1920 clips
+│   ├── clip_sfx.py                # synthesised sound (no assets)
+│   └── clip_make.py               # corpus -> clips + captions in one go
+│                                  #   (see docs/CLIP_PIPELINE.md)
+│
 ├── .github/FUNDING.yml            # GitHub Sponsors config
 ├── AGENTS.md                      # this file
 ├── README.md                      # public-facing docs + HF frontmatter
@@ -236,6 +246,13 @@ STICKBLADE-ARENA/
 the canvas player. `stickblade/server.py`'s `/static/player.js` route and
 `recorder.py`'s HTML-export bake both resolve to it. The old
 `stickblade/player.js` was deleted in `b5e4a2c` to kill drift.
+
+`tools/clip_replay.py` *mirrors* that player's body order, limb sizes and
+weapon geometry (it draws with pygame instead of a canvas). It is a
+deliberate copy, not an import: the clip renderer must run without the web
+app. If limb geometry changes, change `weapons.py`, `player.js` **and**
+`clip_replay.py`, then compare one rendered frame — drift here is a visual
+bug in a clip, which the test suite cannot see.
 
 ---
 

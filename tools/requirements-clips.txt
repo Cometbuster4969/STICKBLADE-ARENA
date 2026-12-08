@@ -1,0 +1,15 @@
+# Extra dependencies for the clip pipeline (tools/clip_*.py).
+#
+# Kept out of stickblade/requirements.txt on purpose: the arena server does
+# not need any of this, and numpy in the production image would be a
+# dependency nobody asked for. Install this only if you are making clips:
+#
+#     pip install -r tools/requirements-clips.txt
+#
+# pygame is already a backend dependency (the engine draws with it), so it
+# is listed in stickblade/requirements.txt rather than duplicated here.
+numpy>=1.24
+# Optional: gives you a static ffmpeg binary when the host has none.
+# `tools/clip_render.py` uses the system ffmpeg first, then falls back to
+# this one, and tells you to install either if both are missing.
+imageio-ffmpeg>=0.5
