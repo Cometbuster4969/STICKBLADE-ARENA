@@ -108,6 +108,10 @@ def _handler(stub):
                 code, payload = stub.fail_next.pop(frag)
                 return self._send(code, payload)
             path = urllib.parse.urlparse(self.path).path
+            if path.endswith("/debug_token"):
+                return self._send(200, {"data": {
+                    "is_valid": True,
+                    "expires_at": int(time.time()) + 30 * 86400}})
             if path.endswith("/content_publishing_limit"):
                 return self._send(200, {"data": [{"quota_usage": 3,
                                                   "config": {"quota_total": 50}}]})
@@ -447,6 +451,24 @@ def test_check_says_ready_when_everything_resolves(stub, monkeypatch, capsys):
     out = capsys.readouterr().out
     assert code == 0, out
     assert "@stickblade" in out and "3/50" in out and "ready" in out
+    assert "expires in 30 days" in out
+
+
+def test_check_warns_when_the_token_is_about_to_expire(stub, monkeypatch, capsys):
+    monkeypatch.setenv("IG_ACCESS_TOKEN", "token")
+    monkeypatch.setenv("IG_USER_ID", "ig123")
+    monkeypatch.setenv("CLIP_PUBLIC_BASE", "https://cdn.example/clips")
+    monkeypatch.setattr(clip_publish, "GRAPH", stub.base)
+    real_time = clip_publish.time.time
+    expires = int(real_time()) + 5 * 86400
+
+    def short_token(self_, *_a, **_k):
+        return {"is_valid": True, "expires_at": expires}
+    monkeypatch.setattr(Instagram, "token_info", short_token)
+
+    clip_publish.main(["--check", "--ledger", "/tmp/led.json"])
+    out = capsys.readouterr().out
+    assert "expires in 5 days" in out and "re-extend now" in out
 
 
 def test_cli_reports_failure_per_clip_and_continues(stub, tmp_path, monkeypatch,

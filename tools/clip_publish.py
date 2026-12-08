@@ -282,6 +282,12 @@ class Instagram:
         cfg = row.get("config") or {}
         return {"usage": row.get("quota_usage"), "total": cfg.get("quota_total")}
 
+    def token_info(self):
+        """Validity + expiry of the token itself. 60-day tokens just… stop."""
+        payload = self._call("GET", "debug_token",
+                             input_token=self.token, fields="expires_at,is_valid")
+        return payload.get("data") or {}
+
     def status(self, container_id):
         payload = self._call("GET", container_id, fields="status_code,status")
         return payload.get("status_code") or payload.get("status") or "UNKNOWN"
@@ -523,6 +529,18 @@ def check_setup(args, log=print):
                 f"({me.get('followers_count', '?')} followers)")
             q = ig.quota()
             log(f"  publishing     {q['usage']}/{q['total']} used in the last 24h")
+            info = ig.token_info()
+            if info.get("is_valid") is False:
+                ok = False
+                log("  token          INVALID — re-extend it in the Graph Explorer")
+            elif info.get("expires_at"):
+                days = (info["expires_at"] - time.time()) / 86400
+                state = f"expires in {days:.0f} days"
+                if days < 14:
+                    state += " (re-extend now — this is the usual outage)"
+                log(f"  token          {state}")
+            else:
+                log("  token          never expires (system user token)")
         except PublishError as e:
             ok = False
             log(f"  FAILED: {e}")

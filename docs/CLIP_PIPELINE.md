@@ -201,8 +201,9 @@ python tools/clip_make.py --db --days 7 --top 1 --publish --publish-auto
    `instagram_basic`, `instagram_content_publish`, `pages_show_list`.
 3. **IG user id** (a number, not the @handle):
    `GET /{page-id}?fields=instagram_business_account` with a Page token.
-4. **Long-lived token**: Graph API Explorer → *Extend* → ~60 days. Diarise the
-   refresh; an expired token is the single most likely outage. App review is
+4. **Long-lived token**: Graph API Explorer → *Extend* → ~60 days. An expired
+   token is the single most likely outage — `--check` prints the days left and
+   starts shouting under two weeks, so the cron's first step is a reminder. App review is
    only needed for accounts that hold no role on the app — posting to your own
    account works in dev mode.
 5. **Public bucket** in Supabase Storage (`clips` by default, `CLIP_BUCKET`
