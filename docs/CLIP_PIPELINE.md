@@ -178,26 +178,77 @@ if neither exists the tool says so and offers `--frames-only`.
 
 ## Publishing
 
-Not implemented on purpose — the first twenty captions deserve a human read,
-and Meta's app review is a multi-week lead time that should not block the
-tooling. What it takes when you want it:
+`clip_publish.py` is the last step: it hosts the MP4 at a public HTTPS URL,
+creates a Reels container, polls until Instagram has finished transcoding,
+publishes, and records the post so a re-run never duplicates it.
 
-1. Instagram account → **Business or Creator**, linked to a Facebook Page,
-   plus a Meta developer app. `instagram_content_publish` works in dev mode
-   for accounts that hold a role on the app; general use needs app review.
-2. Host the MP4 at a **public HTTPS URL** (Meta fetches it): an S3/R2 bucket,
-   or a public Supabase Storage bucket, which is the smallest step from here
-   since `storage_supabase.py` already exists.
-3. `POST /{ig-user-id}/media` with `media_type=REELS&video_url=…&caption=…`
-   → poll the container's `status_code` until `FINISHED` → `POST
-   /{ig-user-id}/media_publish`.
-4. Long-lived tokens last 60 days and must be re-exchanged before expiry; keep
-   them in repo secrets, never in the repo.
-5. Limits worth knowing: 50 API-published posts / 24 h on Instagram; YouTube
-   Shorts costs 1600 of the 10 000 daily quota units per upload; the X API's
-   media upload sits behind a paid tier, so cross-post to X by hand.
-6. Scheduled GitHub Actions are disabled after 60 days of repository
-   inactivity — a "post daily" cron needs a watchdog.
+```bash
+python tools/clip_publish.py --check            # every link in the chain
+python tools/clip_publish.py --dry-run          # caption + plan, no writes
+python tools/clip_publish.py --limit 1          # one post, asks y/n once
+python tools/clip_publish.py --limit 1 --auto   # unattended
+
+# or render and post in a single command, straight from the database
+python tools/clip_make.py --db --days 7 --top 1 --publish --publish-auto
+```
+
+### One-time setup — the parts only a human can do
+
+1. **Instagram account** → switch to *Business* or *Creator*, and link it to a
+   Facebook Page.
+2. **Meta app** at developers.facebook.com → add the *Instagram Graph API*
+   product, add your IG account as a tester on the app, and request
+   `instagram_basic`, `instagram_content_publish`, `pages_show_list`.
+3. **IG user id** (a number, not the @handle):
+   `GET /{page-id}?fields=instagram_business_account` with a Page token.
+4. **Long-lived token**: Graph API Explorer → *Extend* → ~60 days. Diarise the
+   refresh; an expired token is the single most likely outage. App review is
+   only needed for accounts that hold no role on the app — posting to your own
+   account works in dev mode.
+5. **Public bucket** in Supabase Storage (`clips` by default, `CLIP_BUCKET`
+   otherwise) marked **public**. A private bucket fails at upload with a
+   message saying exactly that, not twenty seconds later inside Instagram.
+6. **Secrets** — never in the repo:
+   `IG_USER_ID`, `IG_ACCESS_TOKEN`, `SUPABASE_URL`, `SUPABASE_KEY`, optional
+   `CLIP_BUCKET` / `CLIP_PUBLIC_BASE`. `--check` prints what is missing.
+
+### What it refuses to do
+
+| guard | why |
+|---|---|
+| post a clip already in the ledger | double-posting is unrecoverable, re-rendering is cheap (`--force` overrides) |
+| post an empty / >2200-char / >30-hashtag caption | Instagram rejects or silently mangles those |
+| exceed `--daily-cap` (25) or `--min-gap-hours` | Instagram allows 50 API posts / 24 h; we stay well under |
+| post unattended without `--auto` when stdin is not a TTY | a cron job that silently posts is a surprise, not automation |
+| continue past an unreadable public URL | Meta's error ("media upload failed") does not say "your bucket is private" |
+
+### When it fails
+
+| symptom | cause |
+|---|---|
+| `HTTP 400 … bucket … not publicly readable` | bucket is private → Supabase → Storage → make public |
+| `container … → ERROR` | URL unreachable, or the file is not H.264+AAC MP4 in Reels' aspect/duration range |
+| `Invalid OAuth access token` | token expired → re-extend, update the secret |
+| `(#4) Application request limit reached` | rate limit; the tool retries with backoff, then stops |
+| `HTTP 429` on upload | Supabase Storage egress limit on the free plan |
+
+The ledger (`clips/posted.json` locally, `state/clips-posted.json` in CI)
+stores `media_id`, `permalink`, the caption hash and a timestamp per clip, so
+"what did we post and when" is answerable without opening Instagram.
+
+### Automation
+
+`.github/workflows/publish-clips.yml` runs daily (and on demand with a
+`dry_run` switch): install clip deps → `--check` → render the best fresh fight
+from the database → publish → commit the two ledgers back to the branch. The
+committed ledgers are what make CI idempotent — runners have no durable disk,
+and a cache miss must never turn into a duplicate post.
+
+Two operational notes. GitHub disables scheduled workflows after 60 days of
+repository inactivity, so a daily cron needs some other activity to survive.
+And Shorts/X are deliberately out of scope: YouTube Shorts costs 1600 of the
+10 000 daily quota units, and the X media upload sits behind a paid tier — post
+those by hand from the same MP4.
 
 ## Gotchas
 

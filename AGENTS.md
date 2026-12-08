@@ -234,7 +234,9 @@ STICKBLADE-ARENA/
 │   ├── clip_replay.py             # replay parsing + frame timeline
 │   ├── clip_render.py             # pygame -> ffmpeg: 1080x1920 clips
 │   ├── clip_sfx.py                # synthesised sound (no assets)
-│   └── clip_make.py               # corpus -> clips + captions in one go
+│   ├── clip_make.py               # corpus -> clips + captions in one go
+│   └── clip_publish.py            # host the MP4, create + publish the Reels
+│                                  #   container, ledger the result
 │                                  #   (see docs/CLIP_PIPELINE.md)
 │
 ├── .github/FUNDING.yml            # GitHub Sponsors config

@@ -45,6 +45,20 @@ shipped to production.
 | `SUPABASE_KEY` | *(none)* | Supabase service-role key. |
 | `STICKBLADE_DATA_DIR` | `arena_data` | Where the SQLite DB and replays are written in local mode. |
 
+### Clip publishing (`tools/clip_publish.py`)
+
+Read only by the clip pipeline; the server ignores them. See
+[CLIP_PIPELINE.md](CLIP_PIPELINE.md) → Publishing for the one-time setup.
+
+| Variable | Default | What it does |
+|---|---|---|
+| `IG_USER_ID` | *(none)* | Instagram business account id (numeric, not the @handle). |
+| `IG_ACCESS_TOKEN` | *(none)* | Long-lived token with `instagram_content_publish`. Expires every ~60 days. |
+| `IG_API_VERSION` | `v23.0` | Graph API version pinned in the request paths. |
+| `CLIP_BUCKET` | `clips` | Public Supabase Storage bucket that hosts the MP4s Meta fetches. |
+| `CLIP_OBJECT_PREFIX` | `clips` | Key prefix inside that bucket. |
+| `CLIP_PUBLIC_BASE` | *(none)* | Use instead of Supabase uploads: the URL prefix where the MP4s are already served. |
+
 Defaults are read at import time for `security.py` and at first use for
 storage, so set them before starting the server.
 

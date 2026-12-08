@@ -12,6 +12,9 @@ Two safety rails, both on by default:
 
 * **Blind matches are skipped unless you pass `--voted`.** A blind replay
   hides model identities because the vote is what moves the leaderboard.
+* **`--publish` hands the fresh clips to `clip_publish.py`**, which hosts
+  them publicly and posts them to Instagram — see "Publishing" in
+  docs/CLIP_PIPELINE.md. Without it nothing leaves the machine.
 * **Already-made clips are skipped** via a ledger file (`--ledger`), so a
   nightly run over the same corpus doesn't re-render or re-post the same
   fight.
@@ -126,6 +129,15 @@ def main(argv=None):
     ap.add_argument("--dry-run", action="store_true",
                     help="rank and print, render nothing")
     ap.add_argument("--no-audio", action="store_true")
+    ap.add_argument("--publish", action="store_true",
+                    help="after rendering, upload + post via clip_publish.py")
+    ap.add_argument("--publish-auto", action="store_true",
+                    help="post without the interactive y/n prompt")
+    ap.add_argument("--publish-limit", type=int, default=1,
+                    help="how many of the fresh clips to publish (default 1)")
+    ap.add_argument("--post-ledger", default=None,
+                    help="JSON of posts already made "
+                         "(default <out-dir>/posted.json)")
     ap.add_argument("--link", default="", help="URL to put in the caption")
     a = ap.parse_args(argv)
 
@@ -220,9 +232,21 @@ def main(argv=None):
             save_ledger(a.ledger, ledger)
 
     print(f"\ndone: {len(made)} clip(s) in {a.out_dir}")
-    print("Review each caption before posting — see docs/CLIP_PIPELINE.md for "
-          "the posting checklist.")
-    return 0
+
+    if not a.publish:
+        print("Review each caption before posting — see docs/CLIP_PIPELINE.md "
+              "for the posting checklist, or pass --publish to automate it.")
+        return 0
+
+    import clip_publish
+    fresh = [os.path.join(a.out_dir, m["file"])
+             for m in made[:max(1, a.publish_limit)]]
+    argv = fresh + ["--ledger", a.post_ledger or
+                    os.path.join(a.out_dir, "posted.json")]
+    if a.publish_auto:
+        argv.append("--auto")
+    print(f"\npublishing {len(fresh)} clip(s) via clip_publish.py")
+    return clip_publish.main(argv)
 
 
 if __name__ == "__main__":

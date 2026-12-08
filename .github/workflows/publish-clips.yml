@@ -1,0 +1,101 @@
+name: publish-clips
+
+# The unattended path: pick a good fight out of the database, render it,
+# post it to Instagram. Everything it needs comes from repository secrets;
+# with none configured it renders nothing and fails fast with a checklist.
+#
+# State lives in state/clips-made.json (rendered) and state/clips-posted.json
+# (published) and is committed back, so a re-run never renders or posts the
+# same fight twice — GitHub gives runners no durable disk, and a cache miss
+# must not become a duplicate post.
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Render + print the caption, post nothing"
+        type: boolean
+        default: true
+      top:
+        description: "How many clips to consider"
+        default: "1"
+  schedule:
+    - cron: "17 16 * * *"        # once a day, 16:17 UTC
+
+concurrency:
+  group: publish-clips
+  cancel-in-progress: false
+
+permissions:
+  contents: write                # to commit the ledgers back
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      SDL_VIDEODRIVER: dummy
+      SDL_AUDIODRIVER: dummy
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+      IG_USER_ID: ${{ secrets.IG_USER_ID }}
+      IG_ACCESS_TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}
+      CLIP_BUCKET: ${{ vars.CLIP_BUCKET || 'clips' }}
+      CLIP_PUBLIC_BASE: ${{ vars.CLIP_PUBLIC_BASE }}
+      TOP: ${{ github.event.inputs.top || '1' }}
+      DRY_RUN: ${{ github.event.inputs.dry_run || 'false' }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install clip dependencies
+        run: |
+          python -m pip install --quiet --upgrade pip
+          python -m pip install --quiet -r tools/requirements-clips.txt
+
+      - name: Check publishing credentials
+        run: |
+          missing=""
+          for v in IG_USER_ID IG_ACCESS_TOKEN SUPABASE_URL SUPABASE_KEY; do
+            eval "val=\$$v"
+            [ -n "$val" ] || missing="$missing $v"
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::missing repository secrets:$missing"
+            echo "See docs/CLIP_PIPELINE.md → Publishing for what each one is."
+            exit 1
+          fi
+          python tools/clip_publish.py --check \
+            --ledger state/clips-posted.json
+
+      - name: Render the best fresh clip
+        run: |
+          python tools/clip_make.py --db --days 7 --limit 200 \
+            --top "$TOP" --out-dir clips --ledger state/clips-made.json \
+            --link "https://stickblade-arena.vercel.app"
+
+      - name: Publish
+        run: |
+          flags="--limit $TOP --min-gap-hours 6 --auto"
+          [ "$DRY_RUN" = "true" ] && flags="$flags --dry-run"
+          python tools/clip_publish.py --out-dir clips \
+            --ledger state/clips-posted.json \
+            --bucket "$CLIP_BUCKET" $flags
+
+      - name: Save the ledgers
+        if: always()
+        run: |
+          git config user.name  "stickblade-clips"
+          git config user.email "clips@users.noreply.github.com"
+          git add state/*.json 2>/dev/null || true
+          if git diff --cached --quiet; then
+            echo "nothing to record"
+          else
+            git commit -m "clips: record rendered/published state [skip ci]"
+            git push
+          fi
