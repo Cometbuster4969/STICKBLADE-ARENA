@@ -32,7 +32,7 @@ import sys
 import pygame
 
 import clip_sfx
-from clip_pick import beats, clip_window, headline
+from clip_pick import _short, beats, clip_window, headline
 from clip_replay import (DARKSET, DRAW_ORDER, HALF, HEAD_R, START_HP,
                          WEAPON_GEO, WIDTHS, Replay, Timeline, blend_pose,
                          hex_rgb, shade)
@@ -390,7 +390,14 @@ def _draw_bow(surf, r, cam, pose, side, arrows):
 
 
 # ------------------------------------------------------------------ hud
-def draw_hp_bars(surf, r, hp1, hp2, turn):
+def fighter_label(r, side, names=None):
+    """Model name when the match has been revealed, corner label otherwise."""
+    if names and names.get(side):
+        return _short(names[side])
+    return r.label(side).upper()
+
+
+def draw_hp_bars(surf, r, hp1, hp2, turn, names=None):
     y = VIEW_Y + 22
     bar_w, bar_h = 360, 22
 
@@ -413,9 +420,9 @@ def draw_hp_bars(surf, r, hp1, hp2, turn):
     draw_text(surf, "TURN", font(18, True), MUTED, (OUT_W // 2, y + 54), anchor="midtop")
 
     names_y = y + bar_h + 34
-    draw_text(surf, r.label(0).upper()[:26], font(20, True), r.cols[0],
+    draw_text(surf, fighter_label(r, 0, names)[:26], font(20, True), r.cols[0],
               (36, names_y), anchor="topleft")
-    draw_text(surf, r.label(1).upper()[:26], font(20, True), r.cols[1],
+    draw_text(surf, fighter_label(r, 1, names)[:26], font(20, True), r.cols[1],
               (OUT_W - 36, names_y), anchor="topright")
 
 
@@ -502,14 +509,14 @@ def draw_footer(surf, r, b, turn_total, hook=None):
               (OUT_W // 2, OUT_H - 54), anchor="midtop")
 
 
-def draw_winner_card(surf, r, b, alpha):
+def draw_winner_card(surf, r, b, alpha, names=None):
     if alpha <= 0:
         return
     panel = pygame.Surface((OUT_W, VIEWPORT_H), pygame.SRCALPHA)
     panel.fill((10, 12, 18, int(210 * alpha)))
     surf.blit(panel, (VIEW_X, VIEW_Y))
     side = b["winner_side"]
-    who = r.label(side).upper() if side is not None else "NOBODY"
+    who = fighter_label(r, side, names) if side is not None else "NOBODY"
     colour = r.cols[side] if side is not None else TEXT
     draw_text(surf, "WINNER", font(28, True), MUTED,
               (OUT_W // 2, VIEW_Y + 300), anchor="midtop", alpha=int(255 * alpha))
@@ -562,7 +569,7 @@ def _turn_start(r, timeline, f0):
     return max(0.0, t - 1.0)
 
 
-def render_frame(surf, r, timeline, i, cam, b, hook):
+def render_frame(surf, r, timeline, i, cam, b, hook, names=None):
     f0, f1, alpha, tail, pose_a = frame_state(r, timeline, i)
     hp1, hp2 = r.hp(f0 if alpha < 0.5 else f1)
     turn = r.turn(f0 if alpha < 0.5 else f1)
@@ -587,11 +594,11 @@ def render_frame(surf, r, timeline, i, cam, b, hook):
 
     if tail:
         tail_t = (i - timeline.body_frames) / float(timeline.out_fps)
-        draw_winner_card(surf, r, b, min(1.0, tail_t / 0.35))
+        draw_winner_card(surf, r, b, min(1.0, tail_t / 0.35), names)
 
     # HUD goes on top of the card: the HP totals and the turn counter stay
     # readable on the last frame, which is the frame people screenshot.
-    draw_hp_bars(surf, r, max(0.0, hp1), max(0.0, hp2), turn)
+    draw_hp_bars(surf, r, max(0.0, hp1), max(0.0, hp2), turn, names)
     draw_footer(surf, r, b, b["turn"])
     return surf
 
@@ -610,7 +617,7 @@ def ffmpeg_exe():
 
 def render(replay_path, out_path=None, seconds=18.0, out_fps=30, hook=None,
            frames_dir=None, audio=True, start=None, end=None, tail_s=1.6,
-           verbose=True):
+           verbose=True, names=None):
     """Render one clip. Returns a dict describing what was written."""
     r = Replay.load(replay_path)
     b = beats(r)
@@ -629,7 +636,7 @@ def render(replay_path, out_path=None, seconds=18.0, out_fps=30, hook=None,
     if frames_dir:
         os.makedirs(frames_dir, exist_ok=True)
         for i in range(tl.total_frames):
-            render_frame(surf, r, tl, i, cam, b, hook)
+            render_frame(surf, r, tl, i, cam, b, hook, names)
             pygame.image.save(surf, os.path.join(frames_dir, f"{i:05d}.png"))
             if verbose and i % 30 == 0:
                 print(f"  frame {i}/{tl.total_frames}", file=sys.stderr)
@@ -655,7 +662,7 @@ def render(replay_path, out_path=None, seconds=18.0, out_fps=30, hook=None,
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
     try:
         for i in range(tl.total_frames):
-            render_frame(surf, r, tl, i, cam, b, hook)
+            render_frame(surf, r, tl, i, cam, b, hook, names)
             proc.stdin.write(pygame.image.tostring(surf, "RGB"))
             if verbose and i and i % 60 == 0:
                 print(f"  frame {i}/{tl.total_frames}", file=sys.stderr)
@@ -681,7 +688,7 @@ def render(replay_path, out_path=None, seconds=18.0, out_fps=30, hook=None,
 
 
 def still(replay_path, out_png, seconds=18.0, out_fps=30, hook=None,
-          start=None, end=None, at=0.55):
+          start=None, end=None, at=0.55, names=None):
     """Render a single frame (default: 55% through the action) to a PNG."""
     r = Replay.load(replay_path)
     b = beats(r)
@@ -694,7 +701,7 @@ def still(replay_path, out_png, seconds=18.0, out_fps=30, hook=None,
     cam = Camera(r.width, r.height, OUT_W, VIEWPORT_H, ground_y=r.floor_y)
     target = max(1, int(tl.total_frames * at))
     for i in range(target + 1):          # warm the camera up to `target`
-        render_frame(surf, r, tl, i, cam, b, hook)
+        render_frame(surf, r, tl, i, cam, b, hook, names)
     pygame.image.save(surf, out_png)
     return f"wrote {out_png} (frame {target}/{tl.total_frames})"
 

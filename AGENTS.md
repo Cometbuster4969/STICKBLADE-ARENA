@@ -226,6 +226,8 @@ STICKBLADE-ARENA/
 │       └── player.js              # canvas replay engine (SINGLE SOURCE)
 │
 ├── tools/                         # offline tooling (no server needed)
+│   ├── clip_source.py             # replay corpus out of the arena DB
+│   │                              #   (voted/blind/flip come from the rows)
 │   ├── clip_pick.py               # score replays, find beats, write the
 │   │                              #   headline/caption; REFUSES blind
 │   │                              #   matches until they have been voted

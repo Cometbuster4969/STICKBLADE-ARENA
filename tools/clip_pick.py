@@ -181,26 +181,43 @@ def _short(name: str) -> str:
     return n.upper()[:28]
 
 
-def _subject(r: Replay, side) -> str:
-    """A name that is always safe to print (corner when the replay is blind)."""
+def _subject(r: Replay, side, names=None) -> str:
+    """A name that is always safe to print.
+
+    `names` (side -> model id) comes from the database for matches that have
+    already been voted on — see clip_source. Without it, a blind replay only
+    ever yields the corner, never an identity.
+    """
     if side is None:
         return "NOBODY"
+    if names and names.get(side):
+        return _short(names[side])
     if r.blind:
         return f"THE {r.corner(side)} FIGHTER"
     return _short(r.label(side))
 
 
-def _pick_variant(r: Replay, options):
-    """Deterministic variant choice — same match always gets the same words."""
+HOOK_VARIANTS = 3        # every trait family has three phrasings
+
+
+def _variant_index(r: Replay, count=HOOK_VARIANTS, variant=None):
+    """Deterministic phrasing index — same match, same words, always."""
+    if variant is not None:
+        return int(variant) % count
     h = hashlib.sha1(r.match_id.encode("utf-8")).digest()
-    return options[h[0] % len(options)]
+    return h[0] % count
 
 
-def headline(r: Replay, b=None) -> str:
+def _pick_variant(r: Replay, options, variant=None):
+    return options[_variant_index(r, len(options), variant)]
+
+
+def headline(r: Replay, b=None, names=None, variant=None) -> str:
     b = b or beats(r)
     trait = trait_of(r, b)
-    w = _subject(r, b["winner_side"])
-    l = _subject(r, None if b["winner_side"] is None else 1 - b["winner_side"])
+    w = _subject(r, b["winner_side"], names)
+    l = _subject(r, None if b["winner_side"] is None else 1 - b["winner_side"],
+                 names)
     hp = b["near_death"]["hp"]
     turns = b["turn"]
 
@@ -209,39 +226,43 @@ def headline(r: Replay, b=None) -> str:
             f"{w} WINS WITH {hp:g} HP LEFT",
             f"{hp:g} HP FROM DEAD — {w} TAKES IT",
             f"{w} SURVIVES ON {hp:g} AND FINISHES IT",
-        ])
+        ], variant)
     if trait == TRAIT_KO:
         return _pick_variant(r, [
             f"{w} DROPS {l} IN {turns} TURNS",
             f"ONE CLEAN FINISHER — {w} WINS",
             f"{l} NEVER GOT UP",
-        ])
+        ], variant)
     if trait == TRAIT_SHARP:
         # No "kill" wording here: a sharp-zone finisher can also end a match
         # on points, and the headline may not claim a finish the replay
         # does not record.
+        # Every variant names the winner: a hook with no subject does not
+        # work as a screenshot or a first frame.
         return _pick_variant(r, [
-            "THE SHARP ZONE DID THE WORK",
-            f"{turns} TURNS, ONE SHARP-ZONE FINISHER",
-            f"{w} FOUND THE SHARP EDGE",
-        ])
+            f"{w} FINDS THE SHARP EDGE",
+            f"{w} LANDS IT ON THE SHARP ZONE",
+            f"{w} TAKES IT ON A SHARP-ZONE FINISHER",
+        ], variant)
     return _pick_variant(r, [
         f"{turns} TURNS, POINTS DECISION — {w} EDGES IT",
         f"{w} WINS ON POINTS, {hp:g} HP LEFT",
         f"A GRIND TO THE WIRE — {w} TAKES THE DECISION",
-    ])
+    ], variant)
 
 
-def caption(r: Replay, b=None, link="", trailer=""):
+def caption(r: Replay, b=None, link="", trailer="", names=None,
+            headline_text=None):
     b = b or beats(r)
     prov = r.provenance()
-    w = _subject(r, b["winner_side"])
-    l = _subject(r, None if b["winner_side"] is None else 1 - b["winner_side"])
+    w = _subject(r, b["winner_side"], names)
+    l = _subject(r, None if b["winner_side"] is None else 1 - b["winner_side"],
+                 names)
     best = float((b["best_hit"] or {}).get("d") or 0)
     sharp = ", ".join(z.replace("_", " ") for z in r.sharp) or "none"
 
     lines = [
-        headline(r, b),
+        headline_text or headline(r, b, names),
         "",
         f"{w} beat {l} in {b['turn']} turns ({r.weapon}, sharp zone: {sharp}).",
         f"Biggest single hit: {best:g} damage. "
@@ -282,8 +303,13 @@ def load_voted(path):
     return out
 
 
-def check_eligible(r: Replay, voted=None, allow_unvoted=False):
+def check_eligible(r: Replay, voted=None, allow_unvoted=False, names=None):
     """Refuse to clip a blind match whose vote window is still open."""
+    if names and r.blind and not (voted and r.match_id in voted):
+        raise ClipRefused(
+            f"{r.match_id or '<unknown match>'}: refusing to put model names "
+            f"on a blind replay that has not been voted on. The corner labels "
+            f"are the point until the vote closes.")
     if allow_unvoted or not r.blind:
         return
     if voted and r.match_id and r.match_id in voted:
@@ -337,26 +363,36 @@ def fight_hash(r):
     return h.hexdigest()
 
 
-def analyse(path, voted=None, allow_unvoted=False):
+def analyse(path, voted=None, allow_unvoted=False, names=None):
     """Load, vet and score one replay file."""
     r = Replay.load(path, match_id=match_id_of(path))
-    check_eligible(r, voted=voted, allow_unvoted=allow_unvoted)
+    check_eligible(r, voted=voted, allow_unvoted=allow_unvoted, names=names)
     b = beats(r)
     s, why = score(r, b)
+    trait = trait_of(r, b)
     return {"path": path, "match_id": r.match_id, "score": s,
-            "fight_hash": fight_hash(r),
-            "trait": trait_of(r, b), "reasons": why, "headline": headline(r, b),
+            "fight_hash": fight_hash(r), "names": names,
+            "trait": trait, "hook_variant": _variant_index(r),
+            "reasons": why, "headline": headline(r, b, names),
             "beats": {k: v for k, v in b.items() if k != "turn"},
             "turn": b["turn"], "window": clip_window(r, b),
             "replay": r}
 
 
-def rank(paths, voted=None, allow_unvoted=False):
-    """Score many replays, best first. Refusals are reported, not raised."""
+def rank(paths, voted=None, allow_unvoted=False, names_by_id=None):
+    """Score many replays, best first. Refusals are reported, not raised.
+
+    `names_by_id` maps a match id to `{0: model_a, 1: model_b}` for matches
+    that have been voted on — the clip pipeline reads it out of the database
+    so a revealed match can name its models.
+    """
     picked, refused, seen = [], [], {}
+    names_by_id = names_by_id or {}
     for p in sorted(paths):
+        names = names_by_id.get(match_id_of(p))
         try:
-            item = analyse(p, voted=voted, allow_unvoted=allow_unvoted)
+            item = analyse(p, voted=voted, allow_unvoted=allow_unvoted,
+                           names=names)
         except ClipRefused as e:
             refused.append(str(e))
             continue
@@ -373,4 +409,29 @@ def rank(paths, voted=None, allow_unvoted=False):
         seen[item["fight_hash"]] = p
         picked.append(item)
     picked.sort(key=lambda d: (-d["score"], d["match_id"]))
+    _spread_headlines(picked)
     return picked, refused
+
+
+def _spread_headlines(items):
+    """Avoid handing a batch of clips the same hook sentence.
+
+    Variant selection is per-match (so a re-render is stable), which means a
+    corpus can legitimately produce the same line twice. When it does, walk
+    the other templates until one is unused — still deterministic, since it
+    depends only on the corpus and the ranking order.
+    """
+    used = set()
+    for item in items:
+        r = item.get("replay")
+        key = (item["trait"], item["hook_variant"])
+        if key in used and r is not None:
+            for step in range(1, HOOK_VARIANTS + 1):
+                v = (item["hook_variant"] + step) % HOOK_VARIANTS
+                if (item["trait"], v) not in used:
+                    item["headline"] = headline(r, beats(r),
+                                                item.get("names"), variant=v)
+                    item["hook_variant"] = v
+                    key = (item["trait"], v)
+                    break
+        used.add(key)

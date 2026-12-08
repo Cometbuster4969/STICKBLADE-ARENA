@@ -103,6 +103,15 @@ def _cam(cx):
     return cam
 
 
+def test_fighter_labels_use_the_database_names_once_revealed():
+    r = Replay(make_replay(blind=True))
+    assert clip_render.fighter_label(r, 0) == "FIGHTER A"
+    assert clip_render.fighter_label(r, 1) == "FIGHTER B"
+    names = {0: "openai/gpt-4o-mini", 1: "meta-llama/llama-3.3-70b-instruct"}
+    assert clip_render.fighter_label(r, 0, names) == "GPT-4O-MINI"
+    assert clip_render.fighter_label(r, 1, names) == "LLAMA-3.3-70B-INSTRUCT"
+
+
 # ---------------------------------------------------------------- render
 @pytest.fixture(scope="module")
 def sword_replay(tmp_path_factory):
@@ -116,6 +125,15 @@ def test_still_render_is_1080x1920(sword_replay, tmp_path):
     clip_render.still(sword_replay, str(out), seconds=1.0)
     surf = pygame.image.load(str(out))
     assert (surf.get_width(), surf.get_height()) == (1080, 1920)
+
+
+def test_still_renders_with_revealed_names(tmp_path):
+    p = tmp_path / "abc123abc123.json"
+    write_replay(str(p), blind=True, n_frames=40, fps=15)
+    out = tmp_path / "named.png"
+    clip_render.still(str(p), str(out), seconds=0.8,
+                      names={0: "mock:duelist", 1: "bot:pro"})
+    assert out.exists() and out.stat().st_size > 1000
 
 
 def test_two_renders_of_the_same_frame_are_identical(sword_replay, tmp_path):

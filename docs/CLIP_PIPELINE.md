@@ -5,6 +5,7 @@ Shorts, without re-running matches, burning provider credits, or letting a
 caption invent a number.
 
 ```
+tools/clip_source.py  read the corpus out of the arena database
 tools/clip_pick.py    score a replay, find its beats, write the words
 tools/clip_replay.py  replay parsing + the source→output frame timeline
 tools/clip_render.py  pygame → ffmpeg → 1080x1920 MP4
@@ -40,12 +41,52 @@ is 15 fps). Alongside it:
 So the renderer needs no physics engine, no API key and no determinism
 guarantee beyond the recorded file itself.
 
-## Quick start
+## Quick start — against the real database
+
+`--db` reads the corpus straight out of the arena's storage, using the same
+backend the server would pick (`SupabaseStorage` when `SUPABASE_URL` and
+`SUPABASE_KEY` are set, otherwise the local SQLite store at
+`STICKBLADE_DATA_DIR`, else `arena_data/`):
 
 ```bash
 pip install -r tools/requirements-clips.txt        # numpy (+ ffmpeg if you have none)
+
+# what is available? (no rendering)
+python tools/clip_source.py --days 7 --list
+python tools/clip_make.py --db --days 7 --dry-run
+
+# render the three best clips from the last week
+python tools/clip_make.py --db --days 7 --top 3 --out-dir clips \
+    --ledger clips/posted.json --link https://stickblade-arena.vercel.app
+
+# production data, from a machine (or CI secret) that holds the credentials
+SUPABASE_URL=… SUPABASE_KEY=… python tools/clip_make.py --db --backend supabase
+```
+
+`--db` queries `export_matches()` (finished matches only), then pulls each
+match's replay blob with `get_replay()` into a scratch corpus directory
+(`--corpus-dir`, default a temp dir). Two facts come from the database and
+are never guessed:
+
+| fact | column | effect |
+|---|---|---|
+| has this match been voted? | `matches.voted` (+ `votes` rows) | unlocks naming a blind match |
+| was it blind? | `matches.blind` | replay identities are already stripped |
+| which model was which canvas side? | `matches.flip` | `{0: model_a, 1: model_b}`, swapped when flipped |
+
+So a **voted** blind match gets a real headline ("GPT-4O-MINI FINDS THE
+SHARP EDGE") because `clip_source.canvas_names()` is allowed to resolve the
+slots; an **unvoted** one is refused by the picker and never named.
+
+Filters: `--weapon`, `--mode`, `--arena`, `--days`, `--limit`,
+`--only-voted`. Useful knobs: `--ledger` (skip what you already made),
+`--corpus-dir` (keep the pulled replays), `--link` (URL in the caption).
+
+## Quick start — a folder of replay files
+
+```bash
 python tools/clip_make.py path/to/replays --dry-run       # rank, render nothing
-python tools/clip_make.py path/to/replays --out-dir clips --top 3
+python tools/clip_make.py path/to/replays --out-dir clips --top 3 --voted voted.json
 ```
 
 `--out-dir` gets `<match_id>.mp4` and `<match_id>.txt` (the caption). Use
@@ -62,12 +103,15 @@ python tools/clip_render.py replay.json --hook "CUSTOM HEADLINE"
 
 ## Two rules the pipeline enforces
 
-**1. Never clip an unvoted blind match.** A blind replay hides model
+**1. Never clip — or name — an unvoted blind match.** A blind replay hides model
 identity on purpose (`workers.py`: *"blind mode: hide model identity in the
 replay itself"*), because the vote is what moves the leaderboard. Posting
 those identities spoils the only thing the benchmark measures.
 `clip_pick.check_eligible()` raises `ClipRefused` unless the match id is in
-the `--voted` manifest. `--allow-unvoted` exists to be *deliberately* wrong.
+the voted manifest (`--db` takes it from the database; file corpora take it
+from `--voted`). The same rule covers *revealing*: putting a model name on a
+blind replay is a reveal, so `names=` is refused without a vote.
+`--allow-unvoted` exists to be *deliberately* wrong.
 
 **2. Never let clip-making write into the canonical dataset.** Rendering
 runs no matches, so this is free — keep it that way. If you ever want a

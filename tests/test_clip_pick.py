@@ -122,6 +122,40 @@ def test_caption_quotes_only_numbers_from_the_replay():
     assert "not a claim about real-world model capability" in text
 
 
+def test_names_override_the_corner_labels_once_revealed():
+    r = Replay(make_replay(blind=True), match_id="abc123abc123")
+    names = {0: "openai/gpt-4o-mini", 1: "meta-llama/llama-3.3-70b-instruct"}
+    text = headline(r, beats(r), names)
+    assert "GPT-4O-MINI" in text or "LLAMA-3.3-70B-INSTRUCT" in text
+    assert "FIGHTER" not in text
+
+
+def test_revealing_names_on_an_unvoted_blind_match_is_refused():
+    r = Replay(make_replay(blind=True), match_id="abc123abc123")
+    with pytest.raises(ClipRefused):
+        check_eligible(r, voted=set(), names={0: "a", 1: "b"})
+    # ...and allowed once it has been voted
+    check_eligible(r, voted={"abc123abc123"}, names={0: "a", 1: "b"})
+
+
+def test_a_batch_does_not_repeat_one_hook_template(tmp_path):
+    """Three clips of the same trait get the three different phrasings.
+
+    Deliberately three, not four: there are only HOOK_VARIANTS phrasings per
+    trait, so beyond that a repeat is inevitable and correct.
+    """
+    n = clip_pick.HOOK_VARIANTS
+    paths = [write_replay(str(tmp_path / f"n{i}.json"), n_frames=50 + i * 4,
+                          fps=15, seed=200 + i, winner_low_hp=5.0,
+                          lethal=True) for i in range(n)]
+    picked, _ = clip_pick.rank(paths)
+    assert len(picked) == n
+    variants = [(d["trait"], d["hook_variant"]) for d in picked]
+    assert len(variants) == len(set(variants)), variants
+    hooks = [d["headline"] for d in picked]
+    assert len(hooks) == len(set(hooks)), hooks
+
+
 # -------------------------------------------------------------- integrity
 def test_blind_replay_is_refused_without_a_voted_manifest():
     r = Replay(make_replay(blind=True), match_id="abc123abc123")
