@@ -40,6 +40,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import os
 import pathlib
 import re
 import sys
@@ -112,7 +113,9 @@ def load_pack():
 # ---------- HTTP helpers (stdlib only) ----------
 
 def http_get(url, timeout=30):
-    req = urllib.request.Request(url, headers={"User-Agent": "frozen-pack-runner/1.0"})
+    req = urllib.request.Request(url, headers={"User-Agent": "frozen-pack-runner/1.0",
+        **({"X-Admin-Token":os.environ["STICKBLADE_ADMIN_TOKEN"]}
+           if os.environ.get("STICKBLADE_ADMIN_TOKEN") else {})})
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return json.load(r)
 
@@ -122,7 +125,9 @@ def http_post(url, body, timeout=30):
     req = urllib.request.Request(
         url, data=data, method="POST",
         headers={"User-Agent": "frozen-pack-runner/1.0",
-                 "Content-Type": "application/json"},
+                 "Content-Type": "application/json",
+                 **({"X-Admin-Token":os.environ["STICKBLADE_ADMIN_TOKEN"]}
+                    if os.environ.get("STICKBLADE_ADMIN_TOKEN") else {})},
     )
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return json.load(r)

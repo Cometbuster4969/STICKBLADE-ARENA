@@ -3,7 +3,8 @@ import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import ReplayPlayer from "@/components/ReplayPlayer";
 import TurnTranscript from "@/components/TurnTranscript";
-import { PredictPanel, VotePanel, RevealPanel } from "@/components/JudgePanels";
+import { PredictPanel, RevealPanel } from "@/components/JudgePanels";
+import VotePanel from "@/components/VotePanel";
 import { getMatch, getReplay, postVote } from "@/lib/api";
 import SiteNav, { SiteFooter } from "@/components/SiteNav";
 
@@ -81,15 +82,16 @@ function ReplayInner() {
     setPrediction(side);
   }
 
-  async function vote(choice) {
+  async function vote(choice, extra = {}) {
     if (voting || !canVote) return;             // duplicate-submit guard
     setVoting(true);
     setErr("");
     try {
-      const res = await postVote(id, choice);
+      const res = await postVote(id, choice, extra);
       setVoteChoice(choice);
       setReveal(res);
       setMatch({ ...match, voted: true });
+      getReplay(id).then(setReplay).catch(() => {});
       // Grade the optional prediction locally — never sent to the API.
       if (prediction) {
         const winner = res.engine_winner_side;

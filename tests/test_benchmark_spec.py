@@ -30,7 +30,7 @@ def test_spec_has_every_section_the_action_plan_requires():
 
 
 def test_versions_are_declared():
-    assert B.BENCHMARK_VERSION == "1.0"
+    assert B.BENCHMARK_VERSION == "1.2"
     assert B.PHYSICS_VERSION == "1.0"
     assert isinstance(B.SPEC_FINGERPRINT, str) and len(B.SPEC_FINGERPRINT) == 12
 
@@ -68,7 +68,7 @@ def test_match_lengths():
 def test_fallback_policy_drives_ranking_eligibility():
     op = B.provenance("a", "b", fallback_policy="operational",
                       fallback_used=True)
-    assert op["ranking_eligible"] is True
+    assert op["ranking_eligible"] is False
     strict = B.provenance("a", "b", fallback_policy="strict",
                           fallback_used=True)
     assert strict["ranking_eligible"] is False
@@ -91,9 +91,10 @@ def test_provenance_records_every_field_the_plan_asks_for():
 
 
 def test_verify_replay_accepts_a_well_formed_replay():
-    good = {"meta": {"provenance": {"benchmark_version": "1.0",
+    good = {"meta": {"provenance": {"benchmark_version": B.BENCHMARK_VERSION,
                                     "physics_version": "1.0",
-                                    "prompt_version": 1,
+                                    "prompt_version": __import__("brains").PROMPT_VERSION,
+                                    "spec_fingerprint": B.SPEC_FINGERPRINT,
                                     "seed": 7}, "total_turns": 3,
                      "action_log": [{"turn": 1, "a": {"action": "thrust"},
                                      "b": {"action": "ready"}},

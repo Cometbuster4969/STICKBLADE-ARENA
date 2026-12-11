@@ -526,8 +526,8 @@ document.getElementById("subtitle").textContent =
   `${R.meta.p1.name}  vs  ${R.meta.p2.name}  ·  sharp: ${R.meta.sharp.join("+")}`;
 {
   const res = R.meta.result || {};
-  document.getElementById("cardResult").innerHTML =
-    `<b>Result:</b> ${R.meta.winner || "unknown"}` +
+  document.getElementById("cardResult").textContent =
+    `Result: ${R.meta.winner || "unknown"}` +
     (res.turns !== undefined ? ` · ${res.turns} turns` : "") +
     (res.method ? ` · method: ${res.method}` : "");
 }

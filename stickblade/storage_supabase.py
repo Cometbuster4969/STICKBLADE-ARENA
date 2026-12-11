@@ -36,19 +36,6 @@ class SupabaseStorage:
             },
             timeout=30,
         )
-        # In-process fallback lock. Serializes record_vote() calls WITHIN
-        # this Python process so the read-modify-write path (used when the
-        # apply_elo_vote RPC isn't installed) can't race with itself. This
-        # is a belt to the RPC's suspenders — the RPC still gives real
-        # concurrency safety across multiple processes, but this saves us
-        # from lost updates the first time you deploy after adding a new
-        # supabase-hosted node without re-running the schema.
-        self._vote_lock = threading.Lock()
-        # Cache the RPC availability check (one-time probe per process).
-        # True  = RPC installed, use atomic path
-        # False = RPC missing, fall back to REST + in-process lock
-        self._rpc_ok = None
-
     # ------------------------------------------------------------ helpers
     def _rest(self, method, table, params=None, body=None, prefer=None):
         headers = {"Content-Type": "application/json"}
@@ -60,18 +47,49 @@ class SupabaseStorage:
         r.raise_for_status()
         return r.json() if r.content else None
 
+    def _paged(self, table, params=None, limit=None):
+        """Read stable pages to exhaustion, including server-capped short pages.
+
+        No silent 10k/50k analytical ceilings. Failed/repeated pages fail
+        closed rather than returning a plausible partial ranking. These
+        reads are not a transaction snapshot; freeze writes for releases.
+        """
+        params = dict(params or {})
+        params.pop("limit", None)
+        params.pop("offset", None)
+        params.setdefault("order", "id.asc")
+        out, seen = [], set()
+        while limit is None or len(out) < limit:
+            size = 500 if limit is None else min(500, limit - len(out))
+            batch = self._rest("GET", table, params={**params, "limit": str(size), "offset": str(len(out))})
+            if not batch:
+                break
+            import hashlib
+            signature = hashlib.sha256(json.dumps(batch, sort_keys=True).encode()).digest()
+            if signature in seen:
+                raise RuntimeError("repeated analytics page; refusing a partial result")
+            seen.add(signature)
+            out.extend(batch)
+        return out if limit is None else out[:limit]
+
+    def _votes_for_matches(self, mids):
+        # Bound URL length as well as response size. Match ids are generated hex.
+        out = []
+        for start in range(0, len(mids), 100):
+            out.extend(self._paged("votes", {"match_id": "in.(" + ",".join(mids[start:start+100]) + ")",
+                                             "order": "created.asc,id.asc", "select": "id,match_id,created,choice,execution,entertainment,deserved,confidence,voter_tier"}))
+        return out
+
     # ------------------------------------------------------------ matches
     def create_match(self, model_a, model_b, sharp, blind=True, weapon="sword",
                      mode="macro", arena="normal", blindfolded=False,
                      seed=None, match_length="full", max_turns=None,
-                     fallback_policy="operational"):
+                     fallback_policy="strict"):
         """Create a match row, carrying the benchmark-spec provenance.
 
         The version triple + seed + length + fallback policy are recorded at
-        CREATION time (not finish) so a match that dies mid-flight still
-        leaves an auditable record of what it was meant to be. Unknown
-        columns are stripped and retried, so an un-migrated Supabase schema
-        keeps working — the provenance fields are additive.
+        CREATION time (not finish). Apply supabase_schema.sql before
+        deploying; missing schema must fail, not silently discard provenance.
         """
         from benchmark import (BENCHMARK_VERSION, PHYSICS_VERSION,
                                SPEC_FINGERPRINT, max_turns_for,
@@ -102,28 +120,7 @@ class SupabaseStorage:
             "fallback_policy": pol,
             "ranking_eligible": pol != "demo",
         }
-        prov_keys = ("benchmark_version", "physics_version", "prompt_version",
-                     "spec_fingerprint", "seed", "match_length", "max_turns",
-                     "fallback_policy", "ranking_eligible")
-        try:
-            self._rest("POST", "matches", body=body)
-        except Exception:
-            # Older Supabase schema without weapon/flip/mode/arena/
-            # blindfolded columns: retry without them so deploys don't
-            # break before the migration. record_vote() falls back to
-            # historic defaults (macro/normal/not-blindfolded) for any
-            # match created this way (NULL fields, python COALESCEs).
-            for k in ("weapon", "flip", "mode", "arena", "blindfolded"):
-                body.pop(k, None)
-            try:
-                self._rest("POST", "matches", body=body)
-            except Exception:
-                # Pre-benchmark-spec schema: drop provenance too. The match
-                # still runs; it just won't carry a version stamp, which is
-                # exactly what /api/integrity reports as unverifiable.
-                for k in prov_keys:
-                    body.pop(k, None)
-                self._rest("POST", "matches", body=body)
+        self._rest("POST", "matches", body=body)
         return mid
 
     def cancel_match(self, mid):
@@ -157,7 +154,12 @@ class SupabaseStorage:
             "latency_ms_b": prov.get("latency_ms_b"),
             "invalid_actions_a": int(prov.get("invalid_actions_a") or 0),
             "invalid_actions_b": int(prov.get("invalid_actions_b") or 0),
-            "ranking_eligible": bool(prov.get("ranking_eligible", True)),
+            "ranking_eligible": bool(prov.get("ranking_eligible", True)) and not prov.get("fallback_used"),
+            **{k: int(prov.get(k) or 0) for k in (
+                "prompt_tokens_a", "prompt_tokens_b", "completion_tokens_a",
+                "completion_tokens_b", "api_calls_a", "api_calls_b")},
+            "usage_complete_a": bool(prov.get("usage_complete_a",True)),
+            "usage_complete_b": bool(prov.get("usage_complete_b",True)),
         }
         for k in ("models_used_a", "models_used_b"):
             if prov.get(k):
@@ -165,21 +167,7 @@ class SupabaseStorage:
                     body[k] = _json.dumps(prov[k])
                 except (TypeError, ValueError):
                     pass
-        try:
-            self._rest("PATCH", "matches", params={"id": f"eq.{mid}"},
-                       body=body)
-        except Exception:
-            # Un-migrated schema: keep only the columns we know exist.
-            for k in list(body):
-                if k not in ("model_used_a", "model_used_b",
-                             "provider_used_a", "provider_used_b",
-                             "fallback_used"):
-                    body.pop(k, None)
-            try:
-                self._rest("PATCH", "matches", params={"id": f"eq.{mid}"},
-                           body=body)
-            except Exception as e:
-                print(f"[storage] set_provenance skipped for {mid}: {e}")
+        self._rest("PATCH", "matches", params={"id": f"eq.{mid}"}, body=body)
 
     def set_flip(self, mid, flip: bool):
         try:
@@ -216,11 +204,8 @@ class SupabaseStorage:
         if commentary:
             body["commentary"] = commentary
         # Tier S #3: proxy metrics from replay.meta.metrics -> match columns.
-        # Skipped entirely if the replay didn't include a metrics dict
-        # (older code paths / malformed replay). Individual keys sent
-        # only when present so an un-migrated Supabase schema doesn't
-        # 400 the PATCH; the graceful-fallback catch below strips them
-        # all if any column is unknown.
+        # Omit absent historical metrics; missing schema is an error,
+        # never a reason to discard current metrics silently.
         metrics = (replay.get("meta") or {}).get("metrics") or {}
         metric_keys = [
             "damage_dealt_a", "damage_dealt_b",
@@ -232,30 +217,11 @@ class SupabaseStorage:
         for k in metric_keys:
             if k in metrics:
                 body[k] = metrics[k]
-        prov_keys = ["model_used_a", "model_used_b", "provider_used_a",
-                     "provider_used_b", "fallback_used", "latency_ms_a",
-                     "latency_ms_b", "invalid_actions_a",
-                     "invalid_actions_b", "ranking_eligible",
-                     "models_used_a", "models_used_b"]
-        try:
-            self._rest("PATCH", "matches", params={"id": f"eq.{mid}"}, body=body)
-        except Exception:
-            # Column not present on this schema (commentary OR any of the
-            # Tier-S-3 metrics). Retry with a minimal body so the finish
-            # still lands. Operator should re-run supabase_schema.sql.
-            for k in ["commentary"] + metric_keys:
-                body.pop(k, None)
-            self._rest("PATCH", "matches", params={"id": f"eq.{mid}"}, body=body)
-        # benchmark spec v1.0: outcome-side provenance, best-effort.
         if provenance:
+            # Fail closed rather than marking an unversioned/downgraded
+            # result done. Replay upload alone is not a completed match.
             self.set_provenance(mid, provenance)
-            if int(provenance.get("fallback_used") or 0):
-                try:
-                    self._rest("PATCH", "matches",
-                               params={"id": f"eq.{mid}"},
-                               body={"fallback_used": True})
-                except Exception:
-                    pass
+        self._rest("PATCH", "matches", params={"id": f"eq.{mid}"}, body=body)
 
     def get_match(self, mid):
         rows = self._rest("GET", "matches", params={"id": f"eq.{mid}"})
@@ -284,14 +250,15 @@ class SupabaseStorage:
         return out
 
     def export_matches(self, since=None, until=None, limit=10000,
-                       include_votes=True):
+                       include_votes=True, public_only=False):
         """Tier-A #3: mirror of SQLite export_matches for Supabase.
         See storage.py:LocalStorage.export_matches for definitions +
         rationale. `created` is a float epoch on the Supabase side too
         (create_match writes time.time()), so bounds pass as numeric."""
-        from brains import PROMPT_VERSION
-        params = {"status": "eq.done", "order": "created.asc",
+        params = {"status": "eq.done", "order": "created.asc,id.asc",
                   "limit": str(int(limit))}
+        if public_only:
+            params["or"] = "(blind.eq.false,voted.eq.true)"
         if since is not None:
             params["created"] = f"gte.{float(since)}"
             # PostgREST accepts multiple filters on the same column via
@@ -305,31 +272,20 @@ class SupabaseStorage:
             params["and"] = f"(created.gte.{float(since)},created.lte.{float(until)})"
         elif until is not None:
             params["created"] = f"lte.{float(until)}"
-        try:
-            rows = self._rest("GET", "matches", params=params)
-        except Exception:
-            return []
+        rows = self._paged("matches", params, limit=int(limit))
         rows = [dict(r) for r in rows]
         if include_votes and rows:
             mids = [r["id"] for r in rows]
-            # PostgREST `in` operator wants comma-joined values in parens
-            vote_params = {"match_id": f"in.({','.join(mids)})",
-                           "select": "id,match_id,created,choice",
-                           "limit": "50000"}
-            try:
-                vrows = self._rest("GET", "votes", params=vote_params)
-            except Exception:
-                vrows = []
+            vrows = self._votes_for_matches(mids)
             by_mid = {}
             for v in vrows:
                 by_mid.setdefault(v["match_id"], []).append(dict(v))
             for r in rows:
                 r["votes"] = by_mid.get(r["id"], [])
-                r["prompt_version"] = PROMPT_VERSION
-        else:
-            for r in rows:
-                r["prompt_version"] = PROMPT_VERSION
         return rows
+
+    def metrics_snapshot(self):
+        return self._rest("POST", "rpc/arena_metrics_snapshot", body={})
 
     def vote_rate_stats(self, window_days=7):
         """Mirror of SQLite vote_rate_stats. The Supabase `matches.created`
@@ -406,194 +362,21 @@ class SupabaseStorage:
         }
 
     # ------------------------------------------------------------ votes/elo
-    def _get_elo_row(self, model, sharp, weapon, mode="macro", arena="normal",
-                     blindfolded=0):
-        """Tier-S #3: PK is (model, sharp, weapon, mode, arena, blindfolded).
-        Callers that don't pass mode/arena/blindfolded default to the
-        historic (macro, normal, 0) which is what pre-migration data was."""
-        params = {"model": f"eq.{model}", "sharp": f"eq.{sharp}",
-                  "weapon": f"eq.{weapon}",
-                  "mode": f"eq.{mode}", "arena": f"eq.{arena}",
-                  "blindfolded": f"eq.{'true' if blindfolded else 'false'}"}
-        rows = self._rest("GET", "elo", params=params)
-        if rows:
-            return dict(rows[0])
-        row = {"model": model, "sharp": sharp, "weapon": weapon,
-               "mode": mode, "arena": arena,
-               "blindfolded": bool(blindfolded),
-               "rating": START_ELO, "wins": 0, "losses": 0, "draws": 0}
-        # Hard-fail loudly instead of silently corrupting cross-cell data.
-        # If POST fails, operator needs to re-run supabase_schema.sql
-        # (Tier-S-3 migration block) before votes can flow again.
-        self._rest("POST", "elo", body=row,
-                   prefer="resolution=merge-duplicates")
-        return row
+    def record_vote(self, mid, choice, axes=None, confidence=None, voter_tier="casual"):
+        """One PostgREST request = one PostgreSQL transaction.
 
-    def _set_elo_row(self, row):
-        # (model, sharp, weapon, mode, arena, blindfolded) are ALL
-        # required — they're the PK. PATCHing without one would spray
-        # the update across every row matching the partial key. Enforced
-        # by contract. If this fires: re-run supabase_schema.sql; the
-        # Tier-S-3 migration is incomplete.
-        for key in ("weapon", "mode", "arena"):
-            if not row.get(key):
-                raise ValueError(
-                    f"_set_elo_row: '{key}' is required (part of the elo PK); "
-                    f"re-run supabase_schema.sql if this fires — the migration "
-                    f"is incomplete.")
-        if "blindfolded" not in row:
-            raise ValueError("_set_elo_row: 'blindfolded' is required "
-                             "(part of the elo PK); re-run supabase_schema.sql")
-        params = {"model":  f"eq.{row['model']}",
-                  "sharp":  f"eq.{row['sharp']}",
-                  "weapon": f"eq.{row['weapon']}",
-                  "mode":   f"eq.{row['mode']}",
-                  "arena":  f"eq.{row['arena']}",
-                  "blindfolded": f"eq.{'true' if row['blindfolded'] else 'false'}"}
-        self._rest("PATCH", "elo", params=params,
-            body={"rating": row["rating"], "wins": row["wins"],
-                  "losses": row["losses"], "draws": row["draws"]})
-
-    @staticmethod
-    def _exclusion_reason(m):
-        """Human-readable reason a match is not ranked."""
-        pol = m.get("fallback_policy") or "operational"
-        if pol == "demo":
-            return "demo match (scripted fighters) — not ranked"
-        if pol == "strict" and m.get("fallback_used"):
-            return ("strict fallback policy: a provider fallback occurred, "
-                    "so this match is excluded from rankings")
-        return "excluded from rankings"
-
-    @staticmethod
-    def _unflip_choice(choice, flip):
-        if choice == "draw":
-            return "draw"
-        if not flip:
-            return choice
-        return "a" if choice == "b" else "b"
-
-    def _apply_elo_atomic(self, a, b, sharp, weapon, mode, arena,
-                          blindfolded, choice_model):
-        """Call the apply_elo_vote() Postgres RPC in one atomic txn.
-        Tier-S #3: signature now includes blindfolded (7 params before
-        k_factor/start_elo). Requires the updated RPC — re-run
-        supabase_schema.sql after pulling this commit."""
-        rows = self._rest(
-            "POST", "rpc/apply_elo_vote",
-            body={"a_model": a, "b_model": b,
-                  "p_sharp": sharp, "p_weapon": weapon,
-                  "p_mode": mode, "p_arena": arena,
-                  "p_blindfolded": bool(blindfolded),
-                  "choice_model": choice_model,
-                  "k_factor": K_FACTOR, "start_elo": START_ELO})
-        if not rows:
-            raise RuntimeError("apply_elo_vote RPC returned no row")
-        row = rows[0] if isinstance(rows, list) else rows
-        return float(row["d_a"]), float(row["d_b"])
-
-    def _apply_elo_fallback(self, a, b, sharp, weapon, mode, arena,
-                            blindfolded, choice_model):
-        """Read-modify-write path. Only reached if the atomic RPC isn't
-        installed. Wrapped by self._vote_lock in record_vote()."""
-        if a == b:
-            row = self._get_elo_row(a, sharp, weapon, mode, arena, blindfolded)
-            row["draws"] += 1
-            self._set_elo_row(row)
-            return 0.0, 0.0
-        ra, rb = (self._get_elo_row(a, sharp, weapon, mode, arena, blindfolded),
-                  self._get_elo_row(b, sharp, weapon, mode, arena, blindfolded))
-        ea = 1.0 / (1.0 + 10 ** ((rb["rating"] - ra["rating"]) / 400.0))
-        sa = {"a": 1.0, "b": 0.0, "draw": 0.5}[choice_model]
-        d_a = K_FACTOR * (sa - ea)
-        d_b = K_FACTOR * ((1.0 - sa) - (1.0 - ea))
-        ra["rating"] += d_a
-        rb["rating"] += d_b
-        if choice_model == "a":
-            ra["wins"] += 1; rb["losses"] += 1
-        elif choice_model == "b":
-            ra["losses"] += 1; rb["wins"] += 1
-        else:
-            ra["draws"] += 1; rb["draws"] += 1
-        self._set_elo_row(ra)
-        self._set_elo_row(rb)
-        return d_a, d_b
-
-    def record_vote(self, mid, choice, axes=None, confidence=None):
-        m = self.get_match(mid)
-        if not m or m["status"] != "done":
+        No non-atomic fallback. Missing migrations, network errors and
+        uniqueness violations must surface, never become a second Elo update.
+        Retrying an ambiguous network result is safe: the RPC claims the match.
+        """
+        from voting import vote_fields
+        fields = vote_fields(choice, axes, confidence, voter_tier)
+        result = self._rest("POST", "rpc/record_match_vote", body={
+            "p_match_id": mid, "p_choice": choice, **{'p_'+k:v for k,v in fields.items()}})
+        if not result or not result.get('accepted'):
             return None
-        if m.get("voted"):
-            return {"already_voted": True, **self.reveal(mid)}
-        sharp = m["sharp"]
-        weapon = m.get("weapon") or "sword"
-        # Pull mode + arena + blindfolded from the match row so votes
-        # route to the SAME elo cell the match was played under. Pre-
-        # migration matches (NULL fields) fall back to historic defaults.
-        mode = m.get("mode") or "macro"
-        arena = m.get("arena") or "normal"
-        blindfolded = int(bool(m.get("blindfolded") or 0))
-        flip = bool(m.get("flip"))
-        a, b = m["model_a"], m["model_b"]
-        choice_model = self._unflip_choice(choice, flip)
-        # Multi-axis vote (action-plan §6): `choice` is the tactical vote
-        # and the only ranked one; the rest are research signal.
-        axes = axes or {}
-        vote_body = {
-            "id": uuid.uuid4().hex[:12], "match_id": mid,
-            "created": time.time(), "choice": choice}
-        for axis in ("execution", "entertainment", "deserved"):
-            v = axes.get(axis)
-            if v in ("a", "b", "draw"):
-                vote_body[axis] = v
-        try:
-            conf = int(confidence) if confidence is not None else None
-        except (TypeError, ValueError):
-            conf = None
-        if conf is not None:
-            vote_body["confidence"] = max(1, min(5, conf))
-        try:
-            self._rest("POST", "votes", body=vote_body)
-        except Exception as ve:
-            # Un-migrated votes table: retry with the tactical vote only.
-            for k in ("execution", "entertainment", "deserved", "confidence"):
-                vote_body.pop(k, None)
-            try:
-                self._rest("POST", "votes", body=vote_body)
-            except Exception:
-                pass
-        if m.get("ranking_eligible") is False:
-            # Recorded and revealed, but deliberately unranked.
-            try:
-                self._rest("PATCH", "matches", params={"id": f"eq.{mid}"},
-                           body={"voted": True})
-            except Exception:
-                pass
-            return {"elo_change": {}, "ranking_excluded": True,
-                    "exclusion_reason": self._exclusion_reason(m),
-                    **self.reveal(mid)}
-        d_a = d_b = None
-        if self._rpc_ok is not False:
-            try:
-                d_a, d_b = self._apply_elo_atomic(a, b, sharp, weapon,
-                                                  mode, arena, blindfolded,
-                                                  choice_model)
-                self._rpc_ok = True
-            except Exception as e:
-                if self._rpc_ok is None:
-                    print(f"[storage] apply_elo_vote RPC unavailable ({e}); "
-                          f"falling back to REST + in-process lock. "
-                          f"Re-run supabase_schema.sql to enable atomic path.")
-                self._rpc_ok = False
-        if d_a is None:
-            with self._vote_lock:
-                d_a, d_b = self._apply_elo_fallback(a, b, sharp, weapon,
-                                                    mode, arena, blindfolded,
-                                                    choice_model)
-        self._rest("PATCH", "matches", params={"id": f"eq.{mid}"},
-                   body={"voted": True})
-        return {"elo_change": {a: round(d_a, 1), b: round(d_b, 1)},
-                **self.reveal(mid)}
+        result.pop('accepted', None)
+        return {**result, **self.reveal(mid)}
 
     def reveal(self, mid):
         m = self.get_match(mid)
@@ -609,235 +392,24 @@ class SupabaseStorage:
         }
 
     def objective_leaderboard(self, sharp=None, weapon=None, mode=None,
-                              arena=None, blindfolded=None):
-        """Mirror of SQLite objective_leaderboard. Pulls done matches
-        with non-null proxy metrics via PostgREST, rolls up per-model
-        in Python. See storage.py:LocalStorage.objective_leaderboard
-        for definitions of damage_per_turn / hit_rate / fallback_rate.
-
-        Bounded to 10k rows per query — well above any realistic done-
-        match count under HN-frontpage load. If we ever exceed that
-        we'll paginate; for now the simple path is fine."""
-        params = {
-            "status": "eq.done",
-            "damage_dealt_a": "not.is.null",
-            "select": ("model_a,model_b,flip,winner_side,turns,"
-                       "damage_dealt_a,damage_dealt_b,"
-                       "hits_landed_a,hits_landed_b,"
-                       "hits_attempted_a,hits_attempted_b,"
-                       "fallback_turns_a,fallback_turns_b,"
-                       "avg_distance"),
-            "limit": "10000",
-        }
-        if sharp:  params["sharp"]  = f"eq.{sharp}"
-        if weapon: params["weapon"] = f"eq.{weapon}"
-        if mode:   params["mode"]   = f"eq.{mode}"
-        if arena:  params["arena"]  = f"eq.{arena}"
-        if blindfolded is not None:
-            params["blindfolded"] = f"eq.{'true' if blindfolded else 'false'}"
-        try:
-            rows = self._rest("GET", "matches", params=params)
-        except Exception:
-            # Un-migrated schema (no proxy-metric columns): return empty.
-            return []
-        agg = {}
-        for r in rows:
-            t = int(r.get("turns") or 0)
-            avg_d = float(r.get("avg_distance") or 0.0)
-            flip = bool(r.get("flip"))
-            side_a_model = r["model_b"] if flip else r["model_a"]
-            side_b_model = r["model_a"] if flip else r["model_b"]
-            for side, model in (("a", side_a_model), ("b", side_b_model)):
-                m = agg.setdefault(model, {
-                    "model": model, "matches": 0, "turns": 0,
-                    "damage": 0.0, "hits_landed": 0, "hits_attempted": 0,
-                    "fallback": 0, "distance_sum": 0.0,
-                    "wins": 0, "losses": 0, "draws": 0,
-                })
-                m["matches"] += 1
-                m["turns"] += t
-                m["damage"] += float(r.get(f"damage_dealt_{side}") or 0.0)
-                m["hits_landed"] += int(r.get(f"hits_landed_{side}") or 0)
-                m["hits_attempted"] += int(r.get(f"hits_attempted_{side}") or 0)
-                m["fallback"] += int(r.get(f"fallback_turns_{side}") or 0)
-                m["distance_sum"] += avg_d
-            if (r.get("winner_side") or "").lower() == "draw":
-                agg[r["model_a"]]["draws"] += 1
-                agg[r["model_b"]]["draws"] += 1
-            else:
-                da = float((r.get("damage_dealt_b") if flip else r.get("damage_dealt_a")) or 0.0)
-                db = float((r.get("damage_dealt_a") if flip else r.get("damage_dealt_b")) or 0.0)
-                if da > db:
-                    agg[r["model_a"]]["wins"]   += 1
-                    agg[r["model_b"]]["losses"] += 1
-                elif db > da:
-                    agg[r["model_b"]]["wins"]   += 1
-                    agg[r["model_a"]]["losses"] += 1
-                else:
-                    agg[r["model_a"]]["draws"] += 1
-                    agg[r["model_b"]]["draws"] += 1
-        out = []
-        for m in agg.values():
-            t = m["turns"] or 1
-            att = m["hits_attempted"] or 1
-            n = m["matches"] or 1
-            out.append({
-                "model": m["model"],
-                "matches":         m["matches"],
-                "damage_per_turn": round(m["damage"] / t, 2),
-                "hit_rate":        round(m["hits_landed"] / att, 3),
-                "fallback_rate":   round(m["fallback"] / t, 3),
-                "avg_distance":    round(m["distance_sum"] / n, 1),
-                "total_damage":    round(m["damage"], 1),
-                "hits_landed":     m["hits_landed"],
-                "hits_attempted":  m["hits_attempted"],
-                "wins":            m["wins"],
-                "losses":          m["losses"],
-                "draws":           m["draws"],
-            })
-        out.sort(key=lambda x: -x["damage_per_turn"])
-        return out
+                              arena=None, blindfolded=None, spec_fingerprint=None, public_only=False):
+        """Same engine outcomes/population as model_stats; sorted by damage."""
+        rows = self.model_stats(sharp, weapon, mode, arena, blindfolded,
+                                spec_fingerprint, public_only)
+        return sorted(rows, key=lambda r: -(r["damage_per_turn"] or 0))
 
     def model_stats(self, sharp=None, weapon=None, mode=None, arena=None,
-                    blindfolded=None):
-        """Mirror of SQLite model_stats. Pulls done matches with non-null
-        proxy metrics via PostgREST, rolls up per-model in Python. See
-        storage.py:LocalStorage.model_stats for definitions of every rate
-        (hit_rate can exceed 1.0 — contacts per decision, not a
-        probability; lethal_rate counts kills only, so an attrition
-        winner correctly shows lethal_rate 0 with a high win_rate).
-
-        Bounded to 10k match rows / 50k vote rows per query, same
-        convention as objective_leaderboard. Un-migrated schema (any
-        selected column missing from Supabase): return empty — operator
-        should re-run supabase_schema.sql.
-        """
-        params = {
-            "status": "eq.done",
-            "damage_dealt_a": "not.is.null",
-            "select": ("id,model_a,model_b,flip,winner_side,method,turns,"
-                       "damage_dealt_a,damage_dealt_b,"
-                       "hits_landed_a,hits_landed_b,"
-                       "hits_attempted_a,hits_attempted_b,"
-                       "fallback_turns_a,fallback_turns_b,"
-                       "latency_ms_a,latency_ms_b,"
-                       "invalid_actions_a,invalid_actions_b,"
-                       "fallback_used,ranking_eligible"),
-            "limit": "10000",
-        }
-        if sharp:  params["sharp"]  = f"eq.{sharp}"
-        if weapon: params["weapon"] = f"eq.{weapon}"
-        if mode:   params["mode"]   = f"eq.{mode}"
-        if arena:  params["arena"]  = f"eq.{arena}"
-        if blindfolded is not None:
-            params["blindfolded"] = f"eq.{'true' if blindfolded else 'false'}"
-        try:
-            rows = self._rest("GET", "matches", params=params)
-        except Exception:
-            # Un-migrated schema (a selected column doesn't exist yet):
-            # return empty. Operator should re-run supabase_schema.sql.
-            return []
-        try:
-            votes = {}
-            for v in self._rest("GET", "votes",
-                                params={"select": "match_id,choice",
-                                        "limit": "50000"}):
-                votes[v["match_id"]] = (v["choice"] or "").lower()
-        except Exception:
-            votes = {}
-
-        out = {}
-        for r in rows:
-            t = max(1, int(r.get("turns") or 1))
-            flip = bool(r.get("flip"))
-            side_a = r["model_b"] if flip else r["model_a"]
-            side_b = r["model_a"] if flip else r["model_b"]
-            lethal = (r.get("method") or "") == "kill"
-            timeout = (r.get("method") or "").startswith("timeout")
-            # ranking_eligible defaults true (mirrors the SQLite side's
-            # COALESCE(ranking_eligible, 1) for pre-migration rows).
-            eligible = r.get("ranking_eligible")
-            eligible = True if eligible is None else bool(eligible)
-            for side, model in (("a", side_a), ("b", side_b)):
-                m = out.setdefault(model, {
-                    "model": model, "matches": 0, "turns": 0,
-                    "damage": 0.0, "hits_landed": 0, "hits_attempted": 0,
-                    "fallback_turns": 0, "invalid_actions": 0,
-                    "latency_sum": 0.0, "latency_max": 0.0,
-                    "lethal_hits": 0, "survived": 0, "timeouts": 0,
-                    "wins": 0, "losses": 0, "draws": 0,
-                    "preferred": 0, "voted_matches": 0,
-                    "fallback_matches": 0,
-                })
-                m["matches"] += 1
-                m["turns"] += t
-                m["damage"] += float(r.get(f"damage_dealt_{side}") or 0.0)
-                m["hits_landed"] += int(r.get(f"hits_landed_{side}") or 0)
-                m["hits_attempted"] += int(r.get(f"hits_attempted_{side}") or 0)
-                m["fallback_turns"] += int(r.get(f"fallback_turns_{side}") or 0)
-                m["invalid_actions"] += int(r.get(f"invalid_actions_{side}") or 0)
-                lat = float(r.get(f"latency_ms_{side}") or 0.0)
-                m["latency_sum"] += lat
-                m["latency_max"] = max(m["latency_max"], lat)
-                winner_side = (r.get("winner_side") or "").lower()
-                # A kill is credited to the side that landed it; survival is
-                # "did not die", which is only false for the loser of a kill.
-                if lethal and winner_side == side:
-                    m["lethal_hits"] += 1
-                if not (lethal and winner_side != side):
-                    m["survived"] += 1
-                if timeout:
-                    m["timeouts"] += 1
-                if r.get("fallback_used"):
-                    m["fallback_matches"] += 1
-                # physics result on this side
-                if winner_side == "draw":
-                    m["draws"] += 1
-                elif winner_side == side:
-                    m["wins"] += 1
-                else:
-                    m["losses"] += 1
-                # human preference (only voted, ranking-eligible matches)
-                choice = votes.get(r.get("id"))
-                if choice and eligible:
-                    m["voted_matches"] += 1
-                    if choice == side:
-                        m["preferred"] += 1
-                    elif choice == "draw":
-                        m["preferred"] += 0.5
-
-        rows_out = []
-        for m in out.values():
-            n = m["matches"] or 1
-            turns = m["turns"] or 1
-            att = m["hits_attempted"] or 1
-            decided = (m["wins"] + m["losses"]) or 1
-            rows_out.append({
-                "model": m["model"],
-                "matches": m["matches"],
-                "wins": m["wins"], "losses": m["losses"], "draws": m["draws"],
-                "win_rate": round(m["wins"] / decided, 3),
-                "preference_rate": (round(m["preferred"] / m["voted_matches"], 3)
-                                    if m["voted_matches"] else None),
-                "voted_matches": m["voted_matches"],
-                "damage_per_turn": round(m["damage"] / turns, 2),
-                "hit_rate": round(m["hits_landed"] / att, 3),
-                "lethal_rate": round(m["lethal_hits"] / n, 3),
-                "survival_rate": round(m["survived"] / n, 3),
-                "timeout_rate": round(m["timeouts"] / n, 3),
-                "invalid_action_rate": round(m["invalid_actions"] / turns, 3),
-                "fallback_rate": round(m["fallback_turns"] / turns, 3),
-                "fallback_match_rate": round(m["fallback_matches"] / n, 3),
-                "latency_ms_mean": round(m["latency_sum"] / n, 1),
-                "latency_ms_max": round(m["latency_max"], 1),
-                "hits_landed": m["hits_landed"],
-                "hits_attempted": m["hits_attempted"],
-            })
-        rows_out.sort(key=lambda x: -(x["win_rate"] or 0))
-        return rows_out
+                    blindfolded=None, spec_fingerprint=None, public_only=False):
+        """Descriptive metrics over exactly the metric-bearing quality population."""
+        from model_metrics import aggregate_metrics
+        rows = self.quality_rows(sharp, weapon, mode, arena, blindfolded,
+                                 spec_fingerprint=spec_fingerprint,
+                                 public_only=public_only, metrics_only=True)
+        votes = self._votes_for_matches([r["id"] for r in rows])
+        return aggregate_metrics(rows, {v["match_id"]: v["choice"] for v in votes})
 
     def preference_pairs(self, sharp=None, weapon=None, mode=None, arena=None,
-                         blindfolded=None, tier=None):
+                         blindfolded=None, tier=None, spec_fingerprint=None, public_only=False):
         """Mirror of SQLite preference_pairs: voted matches as raw
         (model_a, model_b, flip, choice) rows for the Bradley-Terry fit.
 
@@ -849,20 +421,20 @@ class SupabaseStorage:
         boolean (None reads as eligible, mirroring COALESCE(...,1)); the
         downstream fit skips ineligible rows.
 
-        Tier note: Supabase votes carry no voter_tier column yet (the
-        local backend added it via migration; the Supabase schema and
-        record_vote never did), so every Supabase vote is effectively
-        casual. tier="casual" therefore retries without the column and
-        tier="expert" honestly returns []. Un-migrated schema: return [].
+        Tier labels are persisted by record_match_vote and filtered here.
         """
         mparams = {
             "status": "eq.done",
             "voted": "eq.true",
             "select": ("id,model_a,model_b,flip,ranking_eligible,created,"
-                       "match_length"),
-            "order": "created.asc",
+                       "match_length,fallback_used"),
+            "order": "created.asc,id.asc",
             "limit": "10000",
         }
+        from benchmark import SPEC_FINGERPRINT
+        mparams["spec_fingerprint"] = "eq." + (spec_fingerprint or SPEC_FINGERPRINT)
+        if public_only:
+            mparams["or"] = "(blind.eq.false,voted.eq.true)"
         if sharp:  mparams["sharp"]  = f"eq.{sharp}"
         if weapon: mparams["weapon"] = f"eq.{weapon}"
         if mode:   mparams["mode"]   = f"eq.{mode}"
@@ -870,7 +442,7 @@ class SupabaseStorage:
         if blindfolded is not None:
             mparams["blindfolded"] = f"eq.{'true' if blindfolded else 'false'}"
         try:
-            matches = self._rest("GET", "matches", params=mparams)
+            matches = self._paged("matches", params=mparams)
         except Exception:
             return []
         if not matches:
@@ -878,24 +450,9 @@ class SupabaseStorage:
         mids = [m["id"] for m in matches]
         want_tier = tier in ("casual", "expert")
         try:
-            votes = self._rest("GET", "votes", params={
-                "match_id": f"in.({','.join(mids)})",
-                "select": ("match_id,choice,created" +
-                           (",voter_tier" if want_tier else "")),
-                "limit": "50000"})
+            votes = self._votes_for_matches(mids)
         except Exception:
-            if want_tier and tier == "casual":
-                # No voter_tier column (pre-tier schema): every vote counts
-                # as casual, mirroring COALESCE(voter_tier,'casual').
-                try:
-                    votes = self._rest("GET", "votes", params={
-                        "match_id": f"in.({','.join(mids)})",
-                        "select": "match_id,choice,created",
-                        "limit": "50000"})
-                except Exception:
-                    return []
-            else:
-                return []
+            raise RuntimeError("votes query failed; apply supabase_schema.sql")
         # Most recent vote per match (first row wins created-ties —
         # deterministic where the SQL GROUP BY is arbitrary). Matches with
         # no timed vote are dropped, mirroring HAVING MAX(created).
@@ -921,7 +478,7 @@ class SupabaseStorage:
                 "model_a": m["model_a"], "model_b": m["model_b"],
                 "flip": bool(m.get("flip")),
                 "choice": v.get("choice"),
-                "ranking_eligible": True if elig is None else bool(elig),
+                "ranking_eligible": (True if elig is None else bool(elig)) and not m.get("fallback_used"),
                 "created": m.get("created"),
                 "match_length": m.get("match_length"),
             })
@@ -930,59 +487,58 @@ class SupabaseStorage:
         return out
 
     def quality_rows(self, sharp=None, weapon=None, mode=None, arena=None,
-                     blindfolded=None, limit=50000):
-        """Mirror of LocalStorage.quality_rows: finished match rows with the
-        provenance columns the data-quality classifier reads. Falls back
-        to the pre-§33 column set on an un-migrated schema so the labels
-        still render (token coverage then reads as 'missing', which is the
-        truthful answer for a database that never stored tokens)."""
+                     blindfolded=None, limit=None, spec_fingerprint=None, public_only=False, metrics_only=False):
+        """Finished rows in exactly the requested scope, paged to exhaustion.
+        Missing migrations and page failures surface, never downgrade labels.
+        """
         from storage import LocalStorage
         cols = [c.strip() for c in LocalStorage.QUALITY_COLUMNS.split(",")]
-        params = {"status": "eq.done", "order": "created.asc",
-                  "limit": str(int(limit))}
+        params = {"status": "eq.done", "order": "created.asc,id.asc",
+                  "limit": str(limit) if limit is not None else "500"}
+        from benchmark import SPEC_FINGERPRINT
+        params["spec_fingerprint"] = "eq." + (spec_fingerprint or SPEC_FINGERPRINT)
+        if public_only:
+            params["or"] = "(blind.eq.false,voted.eq.true)"
         if sharp:  params["sharp"]  = f"eq.{sharp}"
         if weapon: params["weapon"] = f"eq.{weapon}"
         if mode:   params["mode"]   = f"eq.{mode}"
         if arena:  params["arena"]  = f"eq.{arena}"
         if blindfolded is not None:
             params["blindfolded"] = f"eq.{'true' if blindfolded else 'false'}"
-        try:
-            rows = self._rest("GET", "matches",
-                              params={**params, "select": ",".join(cols)})
-        except Exception:
-            legacy = [c for c in cols if not c.startswith(
-                ("prompt_tokens", "completion_tokens", "api_calls"))]
-            try:
-                rows = self._rest("GET", "matches",
-                                  params={**params, "select": ",".join(legacy)})
-            except Exception:
-                return []
+        if metrics_only:
+            params["damage_dealt_a"] = "not.is.null"
+        params.pop("limit", None)
+        rows = self._paged("matches", {**params, "select": ",".join(cols)}, limit=limit)
         return [dict(r) for r in rows]
 
     def leaderboard(self, sharp=None, weapon=None, mode=None, arena=None,
-                    blindfolded=None):
+                    blindfolded=None, spec_fingerprint=None, public_only=False, pooled=False):
         """Mirror of SQLite leaderboard. Any of (sharp, weapon, mode,
         arena, blindfolded) can be None to skip that dimension. When
         ALL five are None the result aggregates per-model across every
         cell. Tier-S #3: blindfolded is the 5th eval axis."""
         params = {"order": "rating.desc"}
+        from benchmark import SPEC_FINGERPRINT
+        params["spec_fingerprint"] = "eq." + (spec_fingerprint or SPEC_FINGERPRINT)
+        if public_only:
+            params["or"] = "(blind.eq.false,voted.eq.true)"
         if sharp:  params["sharp"]  = f"eq.{sharp}"
         if weapon: params["weapon"] = f"eq.{weapon}"
         if mode:   params["mode"]   = f"eq.{mode}"
         if arena:  params["arena"]  = f"eq.{arena}"
         if blindfolded is not None:
             params["blindfolded"] = f"eq.{'true' if blindfolded else 'false'}"
-        if sharp or weapon or mode or arena or blindfolded is not None:
-            rows = self._rest("GET", "elo", params=params)
+        if not pooled:
+            rows = self._paged("elo", params={**params, "order": "rating.desc,model.asc,sharp.asc,weapon.asc,mode.asc,arena.asc,blindfolded.asc"})
             return [dict(r) for r in rows]
         # No filters => aggregate per-model across every cell.
-        rows = self._rest("GET", "elo", params=params)
+        rows = self._paged("elo", params={**params, "order": "rating.desc,model.asc,sharp.asc,weapon.asc,mode.asc,arena.asc,blindfolded.asc"})
         agg = {}
         for r in rows:
             a = agg.setdefault(r["model"], {
-                "model": r["model"],
+                "model": r["model"], "spec_fingerprint": spec_fingerprint or SPEC_FINGERPRINT,
                 "sharp": "ALL", "weapon": "ALL",
-                "mode": "ALL", "arena": "ALL", "blindfolded": False,
+                "mode": "ALL", "arena": "ALL", "blindfolded": "mixed", "pooled": True,
                 "rating": [], "wins": 0, "losses": 0, "draws": 0})
             a["rating"].append(r["rating"])
             a["wins"] += r["wins"]; a["losses"] += r["losses"]; a["draws"] += r["draws"]

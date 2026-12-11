@@ -34,8 +34,7 @@ export function startKeepalive() {
 
 /**
  * Leaderboard rows. Any filter can be null/undefined = don't segment on
- * that axis. When ALL are omitted the backend aggregates per-model across
- * every cell (historic "overall" view).
+ * that axis. Omitted filters return separate per-cell rows. Pooling is never implicit.
  *
  * Tier-S commit 2: mode (macro | joint) and arena (normal | ice |
  * low_gravity) are now first-class eval axes. Averaging across them

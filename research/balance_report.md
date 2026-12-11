@@ -1,3 +1,5 @@
+> **WITHDRAWN AS CURRENT EVIDENCE:** The numbers and causal interpretation below are archived, not a current balance verdict. See `balance_report.json.validation` and `AUDIT_FOLLOWUP.md`. The claimed 15-distinct-fight correction is not reproducible from this checkout; do not substitute it as verified data.
+
 # Weapon / arena / sharp-zone balance report
 
 Generated: 2026-09-08

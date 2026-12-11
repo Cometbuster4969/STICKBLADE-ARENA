@@ -678,14 +678,17 @@ should be able to read this table and understand exactly what changed.
 ### ELO CELL KEY changelog (separate from prompt version)
 
 The elo table's segmentation key has evolved. Ratings across key
-changes are technically comparable per-cell (values just live at
-different keys) but the "overall" aggregate view will shift.
+changes must not be assumed comparable. Current queries filter one exact
+spec fingerprint. Legacy six-axis aggregates are preserved as
+`legacy-unversioned`, not relabelled or averaged into current results.
 
 | Elo PK                                       | Landed          | Commit        |
 | -------------------------------------------- | --------------- | ------------- |
 | (model, sharp)                               | initial launch  | —             |
 | (model, sharp, weapon)                       | pre-CI era      | (added weapon)|
 | (model, sharp, weapon, mode, arena)          | 2026-07-18      | Tier-S #2     |
+| (+ blindfolded) | Tier-S #3 | historic |
+| (+ spec_fingerprint) | 2026-11-01 | spec 1.1; current `ba825807a28c`, Pymunk 7.3.1 |
 
 On the Tier-S #2 promotion: pre-existing rows are backfilled as
 (mode='macro', arena='normal') because every production match up to

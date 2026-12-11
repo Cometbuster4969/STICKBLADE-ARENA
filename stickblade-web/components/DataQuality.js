@@ -40,13 +40,14 @@ export function fmtDate(epoch) {
 export function EvidenceChip({ dq, compact = false }) {
   if (!dq) return null;
   const tone = TONE[dq.evidence] || TONE.scripted_baseline;
-  const short = dq.evidence === "real_provider" ? "Real"
+  const short = dq.evidence === "unidentified" ? "Unknown" : dq.evidence === "real_provider" ? "Real"
     : dq.evidence === "mixed_provider" ? "Mixed" : "Scripted";
   const tip = [
     `${dq.evidence_label} · ${dq.status_label}`,
     `real-provider matches: ${dq.real_provider_matches ?? 0}`,
     `mixed-provider matches: ${dq.mixed_provider_matches ?? 0}`,
     `scripted matches: ${dq.scripted_matches ?? 0}`,
+    `unidentified matches: ${dq.unidentified_matches ?? 0}`,
     `ranking-eligible: ${dq.ranking_eligible_matches ?? 0}`,
     `real + ranking-eligible: ${dq.real_ranked_matches ?? 0}`,
     `fallback matches: ${dq.fallback_matches ?? 0}`,
@@ -80,6 +81,7 @@ export function EvidenceMeta({ dq }) {
   const bits = [];
   if (dq.real_provider_matches) bits.push(`${dq.real_provider_matches} real`);
   if (dq.mixed_provider_matches) bits.push(`${dq.mixed_provider_matches} mixed`);
+  if (dq.unidentified_matches) bits.push(`${dq.unidentified_matches} unknown`);
   if (dq.scripted_matches) bits.push(`${dq.scripted_matches} scripted`);
   if (dq.fallback_matches) bits.push(`${dq.fallback_matches} fallback`);
   if (dq.token_missing_matches) bits.push(`${dq.token_missing_matches} no-token`);
@@ -99,7 +101,10 @@ export default function DataQualityBanner({ summary, cell = "this cell", style }
   const tone = lvl === "real" ? TONE.real_provider
     : lvl === "insufficient_real" ? TONE.mixed_provider
     : TONE.scripted_baseline;
-  const headline = lvl === "scripted_only"
+  const headline = lvl === "unavailable" ? "Evidence report unavailable — no conclusion can be drawn."
+    : lvl === "unidentified" ? "Unidentified evidence — missing provenance is not a scripted baseline."
+    : lvl === "no_data" ? "No completed matches in this scope."
+    : lvl === "scripted_only"
     ? "Scripted baseline only — these are not model results."
     : lvl === "insufficient_real"
     ? "Insufficient real-provider data — treat every ranking as exploratory."
@@ -124,13 +129,14 @@ export default function DataQualityBanner({ summary, cell = "this cell", style }
         {summary.real_provider_matches} real-provider ·{" "}
         {summary.mixed_provider_matches} mixed ·{" "}
         {summary.scripted_matches} scripted ·{" "}
+        {summary.unidentified_matches || 0} unidentified ({Math.round((summary.unidentified_share || 0) * 100)}%) ·{" "}
         {summary.real_ranked_matches}/{summary.min_real_for_board} real ranked needed ·{" "}
         fallback {summary.fallback_matches} ·{" "}
         token coverage {summary.token_coverage == null ? "n/a" : `${Math.round(summary.token_coverage * 100)}%`} ·{" "}
         last match {fmtDate(summary.last_match_at)} ·{" "}
         benchmark v{(summary.benchmark_versions || []).join(", v") || "?"}
         {" · "}
-        <b style={{ color: "var(--text-2)" }}>infrastructure validated</b>
+        <b style={{ color: "var(--text-2)" }}>infrastructure {summary.infrastructure_validated ? "exercised" : "not exercised"}</b>
         {" ≠ "}
         <b style={{ color: summary.model_conclusions_validated ? "var(--green)" : "var(--red-2)" }}>
           model conclusions {summary.model_conclusions_validated ? "validated" : "not validated"}

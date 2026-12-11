@@ -6,9 +6,8 @@ import { useEffect, useState } from "react";
  *
  * Every finished match should be one click from a link that explains
  * itself: winner, weapon, arena, sharp zone and the two model names after
- * reveal. Plus a copyable embed for forum/blog posts.
+ * reveal. Share links work in forums/blogs; iframe embedding is blocked by CSP.
  */
-const SITE = "https://stickblade-arena.vercel.app";
 
 function buildShareText(result, replay) {
   const meta = replay?.meta || {};
@@ -29,11 +28,10 @@ function buildShareText(result, replay) {
 export default function ShareBar({ matchId, result, replay }) {
   const [url, setUrl] = useState("");
   const [copied, setCopied] = useState("");
-  const [showEmbed, setShowEmbed] = useState(false);
 
   useEffect(() => {
     if (!matchId) return;
-    setUrl(`${SITE}/replay?id=${matchId}`);
+    setUrl(`${window.location.origin}/replay?id=${matchId}`);
   }, [matchId]);
 
   async function copy(text, what) {
@@ -52,10 +50,6 @@ export default function ShareBar({ matchId, result, replay }) {
 
   if (!matchId) return null;
   const text = buildShareText(result, replay);
-  const embed = `<iframe src="${SITE}/replay?id=${matchId}&embed=1" `
-    + `width="960" height="600" loading="lazy" title="Stickblade Arena match"`
-    + ` style="border:1px solid #262a3f;border-radius:12px"></iframe>`;
-
   const btn = {
     padding: "6px 10px", fontSize: 12, borderRadius: 6, cursor: "pointer",
     border: "1px solid var(--line)", background: "transparent",
@@ -85,16 +79,6 @@ export default function ShareBar({ matchId, result, replay }) {
          href={`https://www.reddit.com/submit?title=${encodeURIComponent(text)}&url=${encodeURIComponent(url)}`}>
         Reddit
       </a>
-      <button style={btn} onClick={() => setShowEmbed((v) => !v)}
-              aria-expanded={showEmbed}
-              aria-label="Show embeddable iframe code">
-        &lt;/&gt; Embed
-      </button>
-      {showEmbed && (
-        <button style={btn} onClick={() => copy(embed, "embed")}>
-          {copied === "embed" ? "✓ Copied!" : "Copy embed code"}
-        </button>
-      )}
     </div>
   );
 }

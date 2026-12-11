@@ -1,0 +1,16 @@
+.git
+.venv
+.research-venv
+.cache
+.arena
+**/node_modules
+**/.next
+**/__pycache__
+**/.pytest_cache
+**/test-results
+**/playwright-report
+**/.env
+**/.env.*
+**/arena_data
+**/*.log
+research/exports

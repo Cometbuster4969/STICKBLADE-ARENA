@@ -60,8 +60,12 @@ from typing import Literal
 
 import config as C
 import security
+from privacy import is_released, public_replay
 from benchmark import max_turns_for
 from storage import LocalStorage
+from storage_contract import StorageContract
+
+store: StorageContract
 from benchmark import (BENCHMARK_VERSION,
                        BENCHMARK_VERSION as BENCH_SPEC_VERSION,
                        PHYSICS_VERSION as PHYSICS_SPEC_VERSION,
@@ -282,7 +286,7 @@ def _live_publish_turn(mid, log_entry, f1, f2, flip):
     for e in log_entry.get("hits", []):
         # e = {"attacker": fighter_id (1|2), "zone", "part", "damage", "sharp"}
         # Translate attacker fighter-id to canvas side.
-        attacker_side = "a" if e.get("attacker") == 1 else "b"
+        attacker_side = "a" if e.get("attacker") in (1, f1.name) else "b"
         hits.append({
             "by":     attacker_side,
             "zone":   e.get("zone"),
@@ -362,7 +366,7 @@ def run_simulation(mid):
             seed = _row_get(m, "seed")
         match_length = mm.get("match_length") or _row_get(m, "match_length") or "full"
         fallback_policy = (mm.get("fallback_policy")
-                           or _row_get(m, "fallback_policy") or "operational")
+                           or _row_get(m, "fallback_policy") or "strict")
         match = Match(slot_left, slot_right, sharp, fx,
                       log_path=os.path.join(store.root, f"log_{mid}.json"),
                       mode=mode,
@@ -386,8 +390,8 @@ def run_simulation(mid):
         # coordinates, so the blind/flip stays consistent.
         try:
             from brains import pre_fight_quip
-            name_left  = C.ARENA_MODELS.get(slot_left,  slot_left)
-            name_right = C.ARENA_MODELS.get(slot_right, slot_right)
+            name_left  = "Fighter A" if m["blind"] else C.ARENA_MODELS.get(slot_left, slot_left)
+            name_right = "Fighter B" if m["blind"] else C.ARENA_MODELS.get(slot_right, slot_right)
             weap = MATCH_MODES.get(mid, {}).get("weapon", "sword")
             quip_a = pre_fight_quip(match.b1, name_right, weapon=weap)
             quip_b = pre_fight_quip(match.b2, name_left,  weapon=weap)
@@ -396,7 +400,7 @@ def run_simulation(mid):
             # generate BEFORE the physics loop starts, so users see the
             # trash-talk within ~5-15s instead of waiting the full 30-90s
             # for the replay JSON. Canvas-side keys (a/b), no model names.
-            _live_set(mid, quips={"a": quip_a, "b": quip_b})
+            _live_set(mid, quips=None if m["blind"] else {"a": quip_a, "b": quip_b})
         except Exception as e:
             print(f"[quip] failed: {e}")
         # Budget SIM frames only — LLM thinking time must not eat the match.
@@ -709,9 +713,9 @@ class MatchReq(BaseModel):
     # stored action log. NULL = unseeded.
     seed: int | None = Field(default=None, ge=0, le=2 ** 31 - 1)
     # strict = any provider fallback makes the match ranking-ineligible
-    # operational = fallback continues and is recorded (default)
+    # operational = fallback continues for viewing; fallback never ranks
     # demo = scripted/demo match, never ranked
-    fallback_policy: Literal["strict", "operational", "demo"] = "operational"
+    fallback_policy: Literal["strict", "operational", "demo"] = "strict"
     # Research batches (tools/run_calibration_batch.py) pin the canvas side
     # assignment so a seeded match is reproducible AND sides are balanced
     # by design. None (default) = random coin flip at queue time, as
@@ -751,6 +755,10 @@ def version():
     # because ratings across prompt versions are NOT comparable. See
     # AGENTS.md §PROMPT_VERSION_LOG for the change ledger.
     return {"version": VERSION, "prompt_version": PROMPT_VERSION,
+            "build_sha": os.environ.get("STICKBLADE_BUILD_SHA") or None,
+            "benchmark_version": BENCH_SPEC_VERSION,
+            "physics_version": PHYSICS_SPEC_VERSION,
+            "spec_fingerprint": SPEC_FINGERPRINT,
             "weapons": WEAPONS,
             "modes": ["macro", "joint"], "replay_format": 2,
             "admin_bypass": bool(os.environ.get("ADMIN_TOKEN"))}
@@ -858,7 +866,8 @@ def models():
 # access. The brain logger appends every retry/buddy failure into a tiny
 # ring buffer so we can see WHAT actually went wrong server-side.
 @app.get("/api/debug/brain_errors")
-def debug_brain_errors():
+def debug_brain_errors(request: Request):
+    security.require_admin(request)
     try:
         from brains import _RECENT_ERRORS  # ring buffer (deque)
         return {"count": len(_RECENT_ERRORS),
@@ -883,7 +892,8 @@ def debug_cooldowns():
 
 
 @app.get("/api/debug/openrouter_ping")
-def debug_openrouter_ping(model: str = "meta-llama/llama-3.3-70b-instruct:free"):
+def debug_openrouter_ping(request: Request, model: str = "meta-llama/llama-3.3-70b-instruct:free"):
+    security.require_admin(request)
     """One-shot OpenRouter call with the simplest possible payload.
     Returns the raw status code + first 400 chars of response body so we
     can confirm: (a) the key works, (b) the model is reachable, (c) what
@@ -967,6 +977,17 @@ def match_integrity(mid: str):
     return rep
 
 
+def _durable_metrics():
+    method = getattr(store, "metrics_snapshot", None)
+    if not callable(method):
+        return {"available": False, "support": "unsupported"}
+    try:
+        return {**method(), "available": True, "support": "supported"}
+    except Exception as e:
+        _obs_error(e, "metrics_snapshot")
+        return {"available": False, "support": "unavailable"}
+
+
 @app.get("/api/metrics")
 def metrics():
     """Operational metrics (action-plan §19) — status page + alerting.
@@ -974,11 +995,7 @@ def metrics():
     Combines the durable SQLite rollup (storage.metrics_snapshot) with
     in-process counters (queue depth, uptime, recent latency ring).
     """
-    try:
-        snap = store.metrics_snapshot()
-    except Exception as e:
-        _obs_error(e, "metrics_snapshot")
-        snap = {}
+    snap = _durable_metrics()
     with OBS_LOCK:
         lats = sorted(OBS["turn_latency_ms"])
         obs = {k: v for k, v in OBS.items() if k != "turn_latency_ms"}
@@ -1018,11 +1035,8 @@ def status_page_data():
         "openai": bool(C.OPENAI_API_KEY),
         "gemini": bool(C.GEMINI_API_KEY),
     }
-    try:
-        snap = store.metrics_snapshot()
-        rates = snap.get("rates", {})
-    except Exception:
-        rates = {}
+    snap = _durable_metrics()
+    rates = snap.get("rates", {})
     # Evidence level of the whole dataset, so a status page can show the
     # "rankings are scripted / insufficient" banner from a single call.
     try:
@@ -1048,6 +1062,8 @@ def status_page_data():
         replay_state = f"down ({_safe_err(e)[:60]})"
     # Degraded modes the operator should know about, in plain words.
     degraded = []
+    if not snap.get("available"):
+        degraded.append("durable metrics " + snap["support"])
     if not any(providers.values()):
         degraded.append("no provider key configured — only scripted "
                         "(mock:/bot:) fighters can run; every match is a "
@@ -1090,7 +1106,7 @@ def status_page_data():
             "providers": ("ok" if any(providers.values())
                           else "degraded (no provider key configured)"),
             "queue": ("ok" if jobs.qsize() < 5 else "degraded"),
-            "database": "ok",
+            "database": "ok" if snap.get("available") else "unknown",
             "replays": replay_state,
         },
         "providers_configured": providers,
@@ -1113,6 +1129,8 @@ def status_page_data():
                           "real_provider_matches": dq["real_provider_matches"],
                           "real_ranked_matches": dq["real_ranked_matches"],
                           "scripted_matches": dq["scripted_matches"],
+                          "unidentified_matches": dq["unidentified_matches"],
+                          "unidentified_share": dq["unidentified_share"],
                           "token_coverage": dq["token_coverage"],
                           "last_match_at": dq["last_match_at"],
                           "note": dq["note"]} if dq else None),
@@ -1122,20 +1140,16 @@ def status_page_data():
 
 @app.get("/api/weapons")
 def weapons_list():
-    """Weapon catalogue with empirical balance status (action-plan §9).
+    """Catalogue + published reference verdict (currently withdrawn).
 
-    `balance.status` is:
-      * "balanced"    — mirrored bot batch is statistically indistinguishable
-                        from a 50/50 split
-      * "provisional" — point estimate is off 50/50 but the 95% CI still
-                        contains it; widen the batch before claiming anything
-      * "asymmetric"  — 95% CI excludes 50/50: the configuration itself
-                        decides matches, so results are NOT a like-for-like
-                        model comparison
+    Missing assets are labelled unavailable, never replaced with historical
+    hardcoded percentages. Build SHA/fingerprint make deployment drift visible.
     """
     from weapons import WEAPONS, WEAPON_ZONES, WEAPON_BALANCE
     return [{"id": w, "zones": WEAPON_ZONES[w],
-             "balance": WEAPON_BALANCE.get(w, {"status": "unmeasured"})}
+             "balance": WEAPON_BALANCE.get(w, {"status": "unmeasured"}),
+             "build_sha": os.environ.get("STICKBLADE_BUILD_SHA") or None,
+             "spec_fingerprint": SPEC_FINGERPRINT}
             for w in WEAPONS]
 
 
@@ -1166,53 +1180,57 @@ def _validate_id(id_: str) -> None:
 @app.post("/api/match")
 def create_match(req: MatchReq, request: Request):
     # validate first so rejected requests don't consume the rate budget
-    for mdl in (req.model_a, req.model_b):
-        if not _valid_model(mdl):
-            raise HTTPException(400, f"unknown model: {mdl}")
-        security.check_model_spend_policy(mdl, C.ARENA_MODELS)
-    security.check_match_allowed(request, jobs.qsize())
-    from weapons import WEAPONS, WEAPON_ZONES
-    if req.weapon not in WEAPONS:
-        raise HTTPException(400, f"invalid weapon '{req.weapon}'. Valid weapons: {WEAPONS}")
-    valid_zones = WEAPON_ZONES[req.weapon]
-    if not req.sharp or not all(z in valid_zones for z in req.sharp):
-        raise HTTPException(400, f"invalid sharp zones {req.sharp} for weapon '{req.weapon}'. Valid zones: {valid_zones}")
-    weapon = req.weapon
-    sharp = req.sharp
-    mode = req.mode
-    arena = req.arena
-    blindfolded = bool(req.blindfolded)
-    mid = store.create_match(req.model_a, req.model_b, sharp, req.blind,
-                             weapon, mode=mode, arena=arena,
-                             blindfolded=blindfolded,
-                             seed=req.seed, match_length=req.match_length,
-                             fallback_policy=req.fallback_policy)
-    MATCH_MODES[mid] = {"mode": mode, "weapon": weapon, "arena": arena,
-                        "blindfolded": blindfolded, "seed": req.seed,
-                        "match_length": req.match_length,
-                        "fallback_policy": req.fallback_policy}
-    _obs_bump("matches_created")
-    # BYOK: stash the user-supplied key in-memory for the worker to
-    # consume. Basic sanity check (OR keys start with 'sk-or-') so we
-    # don't accept obvious garbage; anything else with the sk- prefix
-    # is passed through (OR occasionally accepts alt formats).
-    if req.api_key:
-        k = req.api_key.strip()
-        if len(k) >= 20 and k.startswith("sk-"):
-            MATCH_API_KEYS[mid] = k
-    # Lock in the A↔green/B↔blue random assignment at queue time so even
-    # the worker that picks up the job can't pre-leak which colored
-    # ragdoll the user's picks correspond to.
-    import random as _r
-    MATCH_FLIP[mid] = bool(req.flip) if req.flip is not None \
-        else _r.random() < 0.5
-    jobs.put(mid)
-    return {"match_id": mid, "status": "queued", "mode": mode,
-            "weapon": weapon, "arena": arena,
-            "match_length": req.match_length, "seed": req.seed,
-            "fallback_policy": req.fallback_policy,
-            "flip_pinned": req.flip is not None,
-            "max_turns": max_turns_for(req.match_length)}
+    with security.CREATION_LOCK:
+        for mdl in (req.model_a, req.model_b):
+            if not _valid_model(mdl):
+                raise HTTPException(400, f"unknown model: {mdl}")
+            security.check_model_spend_policy(mdl, C.ARENA_MODELS)
+        from weapons import WEAPONS, WEAPON_ZONES
+        if req.weapon not in WEAPONS:
+            raise HTTPException(400, f"invalid weapon '{req.weapon}'. Valid weapons: {WEAPONS}")
+        valid_zones = WEAPON_ZONES[req.weapon]
+        if not req.sharp or not all(z in valid_zones for z in req.sharp):
+            raise HTTPException(400, f"invalid sharp zones {req.sharp} for weapon '{req.weapon}'. Valid zones: {valid_zones}")
+        if req.blind and req.flip is not None:
+            security.require_admin(request)
+        security.check_match_allowed(request, jobs.qsize(),
+                                     tournament_queue=tournament_jobs.qsize())
+        weapon = req.weapon
+        sharp = req.sharp
+        mode = req.mode
+        arena = req.arena
+        blindfolded = bool(req.blindfolded)
+        mid = store.create_match(req.model_a, req.model_b, sharp, req.blind,
+                                 weapon, mode=mode, arena=arena,
+                                 blindfolded=blindfolded,
+                                 seed=req.seed, match_length=req.match_length,
+                                 fallback_policy=req.fallback_policy)
+        MATCH_MODES[mid] = {"mode": mode, "weapon": weapon, "arena": arena,
+                            "blindfolded": blindfolded, "seed": req.seed,
+                            "match_length": req.match_length,
+                            "fallback_policy": req.fallback_policy}
+        _obs_bump("matches_created")
+        # BYOK: stash the user-supplied key in-memory for the worker to
+        # consume. Basic sanity check (OR keys start with 'sk-or-') so we
+        # don't accept obvious garbage; anything else with the sk- prefix
+        # is passed through (OR occasionally accepts alt formats).
+        if req.api_key:
+            k = req.api_key.strip()
+            if len(k) >= 20 and k.startswith("sk-"):
+                MATCH_API_KEYS[mid] = k
+        # Lock in the A↔green/B↔blue random assignment at queue time so even
+        # the worker that picks up the job can't pre-leak which colored
+        # ragdoll the user's picks correspond to.
+        import random as _r
+        MATCH_FLIP[mid] = bool(req.flip) if req.flip is not None \
+            else _r.random() < 0.5
+        jobs.put(mid)
+        return {"match_id": mid, "status": "queued", "mode": mode,
+                "weapon": weapon, "arena": arena,
+                "match_length": req.match_length, "seed": req.seed,
+                "fallback_policy": req.fallback_policy,
+                "flip_pinned": req.flip is not None,
+                "max_turns": max_turns_for(req.match_length)}
 
 
 @app.get("/api/match/{mid}")
@@ -1322,6 +1340,15 @@ def match_status(mid: str):
                         "canvas_a_model": canvas_a,
                         "canvas_b_model": canvas_b,
                         "names": names, "flip": flip})
+    if not is_released(m):
+        if out.get("error"):
+            out["error"] = "Simulation failed; contact an administrator for diagnostics"
+        out.get("integrity", {}).pop("model_used_a", None)
+        out.get("integrity", {}).pop("model_used_b", None)
+        out.get("integrity", {}).pop("provider_used_a", None)
+        out.get("integrity", {}).pop("provider_used_b", None)
+        if out.get("live"):
+            out["live"]["quips"] = None
     return out
 
 
@@ -1348,14 +1375,14 @@ def cancel_match(mid: str):
 
 
 @app.get("/api/replay/{mid}")
-def replay(mid: str):
+def replay(mid: str, request: Request = None):
     _validate_id(mid)
     r = store.get_replay(mid)
     if not r:
         _obs_bump("replay_errors")
         raise HTTPException(404, "replay not ready")
     _obs_bump("replays_served")
-    return JSONResponse(r)
+    return JSONResponse(r if security.is_admin(request) else public_replay(r, store.get_match(mid)))
 
 
 @app.post("/api/vote/{mid}")
@@ -1370,15 +1397,9 @@ def vote(mid: str, req: VoteReq, request: Request):
     axes = {"execution": req.execution,
             "entertainment": req.entertainment,
             "deserved": req.deserved}
-    try:
-        res = store.record_vote(mid, req.choice, axes=axes,
-                                confidence=req.confidence,
-                                voter_tier=req.voter_tier)
-    except TypeError:
-        # Drop-in storage backends that haven't implemented multi-axis
-        # votes yet: fall back to the tactical vote only rather than
-        # losing the vote entirely.
-        res = store.record_vote(mid, req.choice)
+    res = store.record_vote(mid, req.choice, axes=axes,
+                            confidence=req.confidence,
+                            voter_tier=req.voter_tier)
     if res is None:
         _obs_bump("vote_errors")
         raise HTTPException(400, "match not finished or not found")
@@ -1444,10 +1465,11 @@ _DQ_ROW_KEYS = (
     "real_provider_matches", "mixed_provider_matches", "scripted_matches",
     "ranking_eligible_matches", "real_ranked_matches", "fallback_matches",
     "token_missing_matches", "last_match_at", "benchmark_versions",
+    "matches", "unidentified_matches", "unidentified_share",
 )
 
 
-def _quality_cell(sharp, weapon, mode, arena, blindfolded):
+def _quality_cell(sharp, weapon, mode, arena, blindfolded, metrics_only=False):
     """(per-model rollup, board summary) for one leaderboard cell.
 
     Never raises: a storage backend without quality_rows() (or a failed
@@ -1455,11 +1477,16 @@ def _quality_cell(sharp, weapon, mode, arena, blindfolded):
     """
     import data_quality as DQ
     try:
-        rows = store.quality_rows(sharp, weapon, mode, arena, blindfolded)
+        rows = store.quality_rows(sharp, weapon, mode, arena, blindfolded, public_only=True, metrics_only=metrics_only)
     except Exception as e:                      # noqa: BLE001
-        print(f"[data_quality] unavailable: {e}")
-        rows = []
-    return DQ.rollup_models(rows), DQ.summary(rows)
+        _obs_error(e, "data_quality")
+        summary = DQ.summary([])
+        summary.update(available=False, evidence_level="unavailable",
+                       note="Data-quality query unavailable; evidence cannot be assessed.")
+        return {}, summary
+    summary = DQ.summary(rows)
+    summary.update(available=True, population="metric_bearing_public_finished_matches" if metrics_only else "public_finished_matches")
+    return DQ.rollup_models(rows), summary
 
 
 def _label_rows(rows, rollup):
@@ -1520,7 +1547,7 @@ def data_quality(sharp: str | None = None, weapon: str | None = None,
 @app.get("/api/leaderboard")
 def leaderboard(sharp: str | None = None, weapon: str | None = None,
                 mode: str | None = None, arena: str | None = None,
-                blindfolded: bool | None = None):
+                blindfolded: bool | None = None, pooled: bool = False):
     """Leaderboard rows with Wilson-score 95%% CI on win-rate + prompt
     version pinning. See _wilson_ci() for statistical rationale.
 
@@ -1551,7 +1578,7 @@ def leaderboard(sharp: str | None = None, weapon: str | None = None,
         raise HTTPException(400, "mode must be 'macro' or 'joint'")
     if arena is not None and arena not in ("normal", "ice", "low_gravity"):
         raise HTTPException(400, "arena must be 'normal', 'ice', or 'low_gravity'")
-    rows = store.leaderboard(sharp, weapon, mode, arena, blindfolded)
+    rows = store.leaderboard(sharp, weapon, mode, arena, blindfolded, pooled=pooled)
     for r in rows:
         r["name"] = C.ARENA_MODELS.get(r["model"], r["model"])
         r["rating"] = round(r["rating"], 1)
@@ -1562,25 +1589,33 @@ def leaderboard(sharp: str | None = None, weapon: str | None = None,
         r["win_rate"]    = round(p_hat, 4) if p_hat is not None else None
         r["win_rate_lo"] = round(lo, 4)    if lo    is not None else None
         r["win_rate_hi"] = round(hi, 4)    if hi    is not None else None
-        # Pin every row to the current prompt schema. When we bump
-        # PROMPT_VERSION in future the leaderboard will need a soft
-        # cutover (annotate old rows) or a hard reset — but at that
-        # point every row here was earned under the CURRENT version,
-        # so tagging with today's version is truthful.
-        r["prompt_version"] = PROMPT_VERSION
-        # benchmark spec v1.0: every rating row states which ruleset it
-        # was earned under and whether it has enough data to be ranked.
-        # `provisional` is what the UI greys out; `eligible` is the hard
-        # floor below which we refuse to call it a ranking at all.
-        r["benchmark_version"] = BENCH_SPEC_VERSION
-        r["physics_version"] = PHYSICS_SPEC_VERSION
         r["provisional"] = n < 10
-        r["eligible"] = n >= 5
-    # Data-quality labels: who actually made the decisions behind this
-    # rating (scripted / mixed / real provider), fallback and missing-token
-    # counts, last match date. See /api/data_quality.
-    rollup, _ = _quality_cell(sharp, weapon, mode, arena, blindfolded)
-    return _label_rows(rows, rollup)
+        r["pooled"] = pooled
+        r["comparison_scope"] = ("Pooled across selected cells — not comparable as a benchmark rating"
+                                  if pooled else "single_cell")
+    # Join provenance to the actual voted/ranking population per rating cell,
+    # never stamp the running server's version onto unversioned evidence.
+    import data_quality as DQ
+    source = store.quality_rows(sharp, weapon, mode, arena, blindfolded, public_only=True)
+    rated = [r for r in source if r.get("voted") and r.get("ranking_eligible") != 0 and not r.get("fallback_used")]
+    axes = ("sharp", "weapon", "mode", "arena", "blindfolded")
+    for r in rows:
+        backing = [m for m in rated if pooled or all(m.get(k) == r.get(k) for k in axes)]
+        backing = [m for m in backing if r["model"] in (m.get("model_a"), m.get("model_b"))]
+        rec = DQ.model_record(DQ.rollup_models(backing), r["model"])
+        r["data_quality"] = {k: rec.get(k) for k in _DQ_ROW_KEYS}
+        r["data_quality"]["population"] = "voted_eligible_cell_matches"
+        r["eligible"] = rec["status"] == "ranking_eligible" and not pooled and r["n"] >= DQ.MIN_REAL_RANKED
+        r["rating_provenance_complete"] = len(backing) == r["n"] and bool(backing)
+        for field in ("benchmark_version", "physics_version", "prompt_version"):
+            normalize = (lambda v: int(v) if str(v).isdigit() else v) if field == "prompt_version" else str
+            versions = sorted({normalize(m[field]) for m in backing if m.get(field) is not None}, key=str)
+            r[field + "s"] = versions
+            complete = bool(backing) and all(m.get(field) is not None for m in backing) and r["rating_provenance_complete"]
+            r[field] = versions[0] if complete and len(versions) == 1 else None
+        r["mixed_versions"] = any(len(r[k + "s"]) > 1 for k in ("benchmark_version", "physics_version", "prompt_version"))
+        r["spec_fingerprint"] = SPEC_FINGERPRINT
+    return rows
 
 
 @app.get("/api/head_to_head")
@@ -1617,34 +1652,36 @@ class TournamentReq(BaseModel):
 @app.post("/api/tournament")
 def create_tournament(req: TournamentReq, request: Request):
     # validate inputs (same gates as single-match)
-    for mdl in req.models:
-        if not _valid_model(mdl):
-            raise HTTPException(400, f"unknown model: {mdl}")
-        security.check_model_spend_policy(mdl, C.ARENA_MODELS)
-    security.check_match_allowed(request, jobs.qsize())
+    with security.CREATION_LOCK:
+        for mdl in req.models:
+            if not _valid_model(mdl):
+                raise HTTPException(400, f"unknown model: {mdl}")
+            security.check_model_spend_policy(mdl, C.ARENA_MODELS)
+        # only 4- or 8-model brackets supported (clean single-elim)
+        if len(req.models) not in (4, 8):
+            raise HTTPException(400, "tournament size must be 4 or 8 models")
+        if len(set(req.models)) != len(req.models):
+            raise HTTPException(400, "duplicate model entries not allowed")
 
-    # only 4- or 8-model brackets supported (clean single-elim)
-    if len(req.models) not in (4, 8):
-        raise HTTPException(400, "tournament size must be 4 or 8 models")
-    if len(set(req.models)) != len(req.models):
-        raise HTTPException(400, "duplicate model entries not allowed")
+        from weapons import WEAPONS, WEAPON_ZONES
+        if req.weapon not in WEAPONS:
+            raise HTTPException(400, f"invalid weapon '{req.weapon}'. Valid weapons: {WEAPONS}")
+        valid_zones = WEAPON_ZONES[req.weapon]
+        if not req.sharp or not all(z in valid_zones for z in req.sharp):
+            raise HTTPException(400, f"invalid sharp zones {req.sharp} for weapon '{req.weapon}'. Valid zones: {valid_zones}")
+        weapon = req.weapon
+        sharp  = req.sharp
+        arena  = req.arena
+        mode   = req.mode
 
-    from weapons import WEAPONS, WEAPON_ZONES
-    if req.weapon not in WEAPONS:
-        raise HTTPException(400, f"invalid weapon '{req.weapon}'. Valid weapons: {WEAPONS}")
-    valid_zones = WEAPON_ZONES[req.weapon]
-    if not req.sharp or not all(z in valid_zones for z in req.sharp):
-        raise HTTPException(400, f"invalid sharp zones {req.sharp} for weapon '{req.weapon}'. Valid zones: {valid_zones}")
-    weapon = req.weapon
-    sharp  = req.sharp
-    arena  = req.arena
-    mode   = req.mode
-
-    tid = store.create_tournament(req.name, req.models, weapon, sharp,
-                                  arena, mode)
-    tournament_jobs.put(tid)
-    return {"tournament_id": tid, "status": "queued",
-            "size": len(req.models), "weapon": weapon, "arena": arena}
+        security.check_match_allowed(request, jobs.qsize(),
+                                     cost=len(req.models) - 1,
+                                     tournament_queue=tournament_jobs.qsize())
+        tid = store.create_tournament(req.name, req.models, weapon, sharp,
+                                      arena, mode)
+        tournament_jobs.put(tid)
+        return {"tournament_id": tid, "status": "queued",
+                "size": len(req.models), "weapon": weapon, "arena": arena}
 
 
 @app.get("/api/tournament/{tid}")
@@ -1695,10 +1732,10 @@ def leaderboard_objective(sharp: str | None = None, weapon: str | None = None,
         raise HTTPException(400, "mode must be 'macro' or 'joint'")
     if arena is not None and arena not in ("normal", "ice", "low_gravity"):
         raise HTTPException(400, "arena must be 'normal', 'ice', or 'low_gravity'")
-    rows = store.objective_leaderboard(sharp, weapon, mode, arena, blindfolded)
+    rows = store.objective_leaderboard(sharp, weapon, mode, arena, blindfolded, public_only=True)
     for r in rows:
         r["name"] = C.ARENA_MODELS.get(r["model"], r["model"])
-    rollup, _ = _quality_cell(sharp, weapon, mode, arena, blindfolded)
+    rollup, _ = _quality_cell(sharp, weapon, mode, arena, blindfolded, metrics_only=True)
     return _label_rows(rows, rollup)
 
 
@@ -1776,10 +1813,10 @@ def model_stats(sharp: str | None = None, weapon: str | None = None,
         raise HTTPException(400, "mode must be 'macro' or 'joint'")
     if arena is not None and arena not in ("normal", "ice", "low_gravity"):
         raise HTTPException(400, "arena must be 'normal', 'ice' or 'low_gravity'")
-    rows = store.model_stats(sharp, weapon, mode, arena, blindfolded)
+    rows = store.model_stats(sharp, weapon, mode, arena, blindfolded, public_only=True)
     for r in rows:
         r["name"] = C.ARENA_MODELS.get(r["model"], r["model"])
-    rollup, summ = _quality_cell(sharp, weapon, mode, arena, blindfolded)
+    rollup, summ = _quality_cell(sharp, weapon, mode, arena, blindfolded, metrics_only=True)
     _label_rows(rows, rollup)
     return {"benchmark_version": BENCHMARK_VERSION,
             "data_quality": summ, "rows": rows}
@@ -1853,6 +1890,7 @@ def costs(days: int = 30):
 
 @app.get("/api/export")
 def export_matches(
+    request: Request = None,
     since: float | None = None,
     until: float | None = None,
     limit: int = 10000,
@@ -1894,8 +1932,13 @@ def export_matches(
     lim = max(1, min(int(limit or 10000), 50000))
     if fmt not in ("json", "jsonl", "csv"):
         raise HTTPException(400, "fmt must be 'json', 'jsonl', or 'csv'")
-    rows = store.export_matches(since=since, until=until, limit=lim,
-                                include_votes=bool(include_votes))
+    rows = store.export_matches(since=since, until=until, limit=lim + 1,
+                                include_votes=bool(include_votes),
+                                public_only=not security.is_admin(request))
+    if not security.is_admin(request):
+        rows = [r for r in rows if is_released(r)]
+    truncated = len(rows) > lim
+    rows = rows[:lim]
     _obs_bump("export_rows", len(rows))
     # Data-quality label per row (next-step priority 2/3): downstream
     # analysts must be able to filter scripted-baseline rows out without
@@ -1928,6 +1971,7 @@ def export_matches(
             # instead of taking them on trust.
             "prompt_tokens_a", "completion_tokens_a", "prompt_tokens_b",
             "completion_tokens_b", "api_calls_a", "api_calls_b",
+            "usage_complete_a", "usage_complete_b",
             # data-quality evidence class: real_provider | mixed_provider |
             # scripted_baseline (who actually decided, not who was asked)
             "evidence",
@@ -1952,7 +1996,7 @@ def export_matches(
             w.writerow(r)
         return PlainTextResponse(
             buf.getvalue(), media_type="text/csv",
-            headers={"Content-Disposition":
+            headers={"X-Export-Truncated": str(truncated).lower(), "Content-Disposition":
                      'attachment; filename="stickblade-matches.csv"'})
     if fmt == "jsonl":
         # Streaming-friendly one-line-per-match. HF Datasets ingests
@@ -1962,7 +2006,7 @@ def export_matches(
         body = "\n".join(_json.dumps(r, separators=(",", ":")) for r in rows)
         return PlainTextResponse(
             body, media_type="application/x-ndjson",
-            headers={"Content-Disposition":
+            headers={"X-Export-Truncated": str(truncated).lower(), "Content-Disposition":
                      'attachment; filename="stickblade-matches.jsonl"'})
     # Default JSON wrapper — carries metadata alongside the array so
     # dataset consumers can pin their analysis to a specific export.
@@ -1970,6 +2014,7 @@ def export_matches(
     from brains import PROMPT_VERSION
     return {
         "count": len(rows),
+        "truncated": truncated,
         "exported_at": _time.time(),
         "prompt_version": PROMPT_VERSION,
         "since": since, "until": until, "limit": lim,

@@ -969,6 +969,8 @@ class Brain:
         # instead of estimated from prompt length. Accumulated across every
         # call this brain makes, including retries and buddy fallbacks —
         # a match that fell back still cost the tokens it burned.
+        self._usage_lock = threading.Lock()
+        self._inflight = 0
         self.usage = {"prompt_tokens": 0, "completion_tokens": 0,
                       "calls": 0}
 
@@ -985,12 +987,14 @@ class Brain:
             return
         if pt < 0 or ct < 0:
             return
-        self.usage["prompt_tokens"] += pt
-        self.usage["completion_tokens"] += ct
-        self.usage["calls"] += 1
+        with self._usage_lock:
+            self.usage["prompt_tokens"] += pt
+            self.usage["completion_tokens"] += ct
+            self.usage["calls"] += 1
 
     def usage_snapshot(self):
-        return dict(self.usage)
+        with self._usage_lock:
+            return dict(self.usage)
 
     def _clean(self, raw):
         """Mode-aware sanitization of a parsed LLM reply."""
@@ -1045,7 +1049,7 @@ class Brain:
         own_model = getattr(self, "model", "")
         in_cooldown = _COOLDOWN.get(own_model, 0) > _t.time()
         attempts = []
-        if not in_cooldown:
+        if not in_cooldown and not self._inflight:
             attempts = [
                 (self, _timeout_for(own_model)),
                 (self, _timeout_for(own_model) * 1.5),
@@ -1096,8 +1100,21 @@ class Brain:
 
         # If EVERYTHING is cooling down (rare — every buddy 429'd recently)
         # give the original ONE shot with big timeout; it might be back.
-        if not attempts:
+        if not attempts and not self._inflight:
             attempts = [(self, _timeout_for(own_model) * 1.5)]
+
+        # Capture baselines ONCE per unique brain for this decision. Summing
+        # lifetime snapshots per turn double-counted earlier turns, and taking
+        # only the successful buddy omitted failed-but-billed calls.
+        baselines = {id(brain): (brain, brain.usage_snapshot()) for brain,_ in attempts}
+        pending_threads = []
+        def decision_usage():
+            total = {"prompt_tokens": 0, "completion_tokens": 0, "calls": 0}
+            for brain,before in baselines.values():
+                after = brain.usage_snapshot()
+                for key in total:
+                    total[key] += max(0, after.get(key,0)-before.get(key,0))
+            return total
 
         last_err = "no attempts"
         for idx, (brain, timeout_s) in enumerate(attempts):
@@ -1115,15 +1132,21 @@ class Brain:
                 print(f"[brain] {self.label} skip attempt {idx+1}/{len(attempts)}"
                       f" — {candidate_key} cooling {remaining}s")
                 continue
+            if brain._inflight:
+                continue  # a timed-out thread cannot safely reuse this brain
             out = {}
-            def _run():
+            brain._inflight += 1
+            def _run(brain=brain, out=out):
                 try:
                     out["r"] = brain.decide(state)
                 except Exception as e:
                     out["err"] = str(e)[:200]
+                finally:
+                    brain._inflight -= 1
             th = threading.Thread(target=_run, daemon=True)
             th.start()
             th.join(timeout_s)
+            pending_threads.append(th)
 
             if "r" in out and out["r"]:
                 if idx > 0:
@@ -1141,8 +1164,9 @@ class Brain:
                     # §33: the tokens this decision actually billed, from the
                     # provider's own usage block. Covers retries and buddy
                     # fallbacks, because those cost money too.
-                    snap = brain.usage_snapshot()
-                    mv["_usage"] = snap
+                    mv["_usage"] = decision_usage()
+                    mv["_usage_complete"] = (not self._inflight and not any(t.is_alive() for t in pending_threads)
+                                             and mv["_usage"]["calls"] >= len(pending_threads))
                 except Exception:
                     pass
                 return mv
@@ -1184,7 +1208,8 @@ class Brain:
         # ---------------- All attempts exhausted → scripted fallback --------
         # Pick a personality based on the brain's label so when BOTH fighters
         # fall back in the same match they don't produce identical sequences.
-        personality = "berserker" if (hash(self.label) & 1) else "duelist"
+        import zlib
+        personality = "berserker" if (zlib.crc32(self.label.encode()) & 1) else "duelist"
         if self.mode == "joint":
             from joint_mode import MockJointBrain
             fb = MockJointBrain(self.sharp, weapon=self.weapon).decide(state)
@@ -1207,7 +1232,9 @@ class Brain:
         # primary brain's accumulated usage rather than hiding it: a match
         # that fell back is exactly the case a budget needs to see.
         try:
-            fb["_usage"] = self.usage_snapshot()
+            fb["_usage"] = decision_usage()
+            fb["_usage_complete"] = (not self._inflight and not any(t.is_alive() for t in pending_threads)
+                                     and fb["_usage"]["calls"] >= len(pending_threads))
         except Exception:
             pass
         return fb

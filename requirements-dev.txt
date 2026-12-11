@@ -1,0 +1,6 @@
+# Install the runtime first: pip install --require-hashes -r stickblade/requirements.lock
+pytest==9.2.0
+pytest-cov==7.1.0
+psycopg[binary]==3.3.6
+bandit==1.9.4
+pip-audit==2.10.1

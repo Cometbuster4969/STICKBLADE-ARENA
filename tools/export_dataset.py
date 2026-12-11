@@ -92,7 +92,7 @@ TABLES = {
         ("provider_used_a", "string|null", "openrouter | groq | openai | google | scripted | error … for canvas A."),
         ("provider_used_b", "string|null", "Same for canvas B."),
         ("evidence", "string", "real_provider | mixed_provider | scripted_baseline (from provider_used_*)."),
-        ("ranking_eligible", "int|null", "1 = counted toward ratings (no fallback under strict, both sides LLM, seeded…)."),
+        ("ranking_eligible", "int|null", "Stored eligibility flag; rating refits additionally exclude any fallback. This is not research validation."),
         ("fallback_used", "int|null", "1 = at least one turn was decided by a fallback (buddy model or scripted)."),
         ("fallback_turns_a", "int|null", "Turns decided by fallback, canvas A."),
         ("fallback_turns_b", "int|null", "Turns decided by fallback, canvas B."),
@@ -106,6 +106,8 @@ TABLES = {
         ("completion_tokens_b", "int|null", "Completion tokens, canvas B."),
         ("api_calls_a", "int|null", "Provider calls incl. retries, canvas A."),
         ("api_calls_b", "int|null", "Same for canvas B."),
+        ("usage_complete_a", "bool|int|null", "False/0 means reported decision usage is incomplete (late/absent calls)."),
+        ("usage_complete_b", "bool|int|null", "Same for canvas B; these counters are not a provider invoice."),
         ("sharp", "string", "Comma list of sharp weapon zones (e.g. tip)."),
         ("weapon", "string", "sword | flail | bow."),
         ("mode", "string", "macro (action vocabulary) | joint (raw joint control)."),
@@ -187,6 +189,8 @@ def load_backend(backend, since=None, until=None, limit=50000, replays=200,
         q["until"] = str(until)
     payload = fetch_json(f"{backend.rstrip('/')}/api/export?"
                          f"{urllib.parse.urlencode(q)}")
+    if payload.get("truncated"):
+        raise ValueError("Backend export is truncated; narrow the time bounds before releasing a dataset")
     rows = payload.get("matches", [])
     replay_map = {}
     for i, r in enumerate(rows[:max(0, replays)]):
@@ -207,8 +211,10 @@ def load_db(db_path, since=None, until=None, limit=50000, replays=10**9):
     from storage import LocalStorage
     root = pathlib.Path(db_path).resolve().parent
     store = LocalStorage(root=str(root))
-    rows = store.export_matches(since=since, until=until, limit=limit,
+    rows = store.export_matches(since=since, until=until, limit=limit + 1,
                                 include_votes=True)
+    if len(rows) > limit:
+        raise ValueError("Local export is truncated; narrow the time bounds before releasing a dataset")
     replay_map = {}
     for r in rows[:max(0, replays)]:
         rep = store.get_replay(r["id"])
@@ -389,18 +395,24 @@ def ratings_snapshot(tables, bootstraps=200):
     from ratings import fit_with_ci, preference_pairs_from_votes
     by_mid = {m["match_id"]: m for m in tables["matches"]}
     joined = []
+    fingerprints = set()
     for v in tables["votes"]:
         m = by_mid.get(v["match_id"])
         if not m:
             continue
+        eligible = m.get("ranking_eligible") != 0 and not m.get("fallback_used")
+        if eligible:
+            fingerprints.add(m.get("spec_fingerprint") or "legacy-unversioned")
         joined.append({"model_a": m["model_a"], "model_b": m["model_b"],
                        "flip": m["flip"], "choice": v["choice"],
-                       "ranking_eligible": bool(m["ranking_eligible"])
-                       if m["ranking_eligible"] is not None else True})
+                       "ranking_eligible": eligible})
+    if len(fingerprints) > 1:
+        raise ValueError("Cannot pool rating fingerprints; export one version with --spec-fingerprint")
     pairs = preference_pairs_from_votes(joined)
     rows = fit_with_ci(pairs, bootstraps=bootstraps)
     return {"model": "bradley-terry-davidson", "comparisons": len(pairs),
             "bootstraps": bootstraps,
+            "spec_fingerprint": next(iter(fingerprints), None),
             "rows": [{k: r.get(k) for k in ("model", "rating", "ci_low",
                                             "ci_high", "matches", "wins",
                                             "losses", "draws")} for r in rows]}
@@ -408,6 +420,8 @@ def ratings_snapshot(tables, bootstraps=200):
 
 def write_release(tables, out_dir, dataset_version, src_meta, bootstraps=200):
     import data_quality as DQ
+    # Validate comparability before writing a partial release directory.
+    snap = ratings_snapshot(tables, bootstraps=bootstraps)
     out = pathlib.Path(out_dir) / dataset_version
     out.mkdir(parents=True, exist_ok=True)
     files = {}
@@ -427,7 +441,6 @@ def write_release(tables, out_dir, dataset_version, src_meta, bootstraps=200):
     physics = sorted({str(m.get("physics_version")) for m in matches} - {"None"})
     # data_quality.summary wants provider_used_* keys — the matches table has them.
     dq = DQ.summary(matches) if matches else DQ.summary([])
-    snap = ratings_snapshot(tables, bootstraps=bootstraps)
     manifest = {
         "dataset": DATASET_ID, "dataset_version": dataset_version,
         "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
@@ -600,6 +613,8 @@ def main(argv=None):
     b.add_argument("--since", type=float, default=None, help="unix epoch")
     b.add_argument("--until", type=float, default=None, help="unix epoch")
     b.add_argument("--limit", type=int, default=50000)
+    b.add_argument("--spec-fingerprint", default=None,
+                   help="select one recorded ruleset; mixed-version rating refits are rejected")
     b.add_argument("--replays", type=int, default=200,
                    help="max per-match replays to fetch for events/actions "
                         "(backend only; --db reads all)")
@@ -620,6 +635,9 @@ def main(argv=None):
         rows, replays, meta = load_backend(args.backend or DEFAULT_BACKEND,
                                            args.since, args.until, args.limit,
                                            replays=args.replays)
+    if args.spec_fingerprint:
+        rows = [r for r in rows if (r.get("spec_fingerprint") or "legacy-unversioned") == args.spec_fingerprint]
+        meta["spec_fingerprint"] = args.spec_fingerprint
     print(f"loaded {len(rows)} matches, {len(replays)} replays from {meta['source']}")
     tables = build_tables(rows, replays, version)
     out, man = write_release(tables, args.out_dir, version, meta,

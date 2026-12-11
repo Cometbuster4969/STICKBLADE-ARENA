@@ -11,15 +11,19 @@ WORKDIR /app
 
 # 1. Point to the subfolder for requirements (the Space builds from the repo
 #    root, where requirements live under stickblade/)
-COPY stickblade/requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+COPY stickblade/requirements.lock .
+RUN pip install --no-cache-dir --upgrade pip && pip install --no-cache-dir --require-hashes -r requirements.lock
 
 # 2. Copy the rest of the engine out of the subfolder
 COPY stickblade/ .
+COPY research/balance_report.json /research/balance_report.json
+ARG BUILD_SHA=unknown
+ENV STICKBLADE_BUILD_SHA=$BUILD_SHA
+COPY stickblade-web/public/player.js /stickblade-web/public/player.js
 
 ENV SDL_VIDEODRIVER=dummy \
     PYTHONUNBUFFERED=1
 
 # HF Spaces routes traffic to port 7860 by convention
 EXPOSE 7860
-CMD ["uvicorn", "server:app", "--host", "0.0.0.0", "--port", "7860"]
+CMD ["uvicorn", "server:app", "--host", "0.0.0.0", "--port", "7860", "--no-proxy-headers"]

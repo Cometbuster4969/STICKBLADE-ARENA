@@ -52,7 +52,7 @@ def bootstrap(quiet: bool = False):
 def run_headless_match(model_a: str, model_b: str, sharp=None, weapon="sword",
                        arena="normal", mode="macro", blindfolded=False,
                        seed=None, match_length="full", max_turns=None,
-                       fallback_policy="operational",
+                       fallback_policy="strict",
                        max_frames=60 * 60 * 8, log_path=os.devnull,
                        every=2):
     """Run one complete match offline. Returns (match, replay_dict).

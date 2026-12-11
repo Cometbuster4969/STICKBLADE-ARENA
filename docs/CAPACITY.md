@@ -39,9 +39,10 @@ Failure rate **0.0 %** at every wave (gate: ≤ 5 %).
   it could not finish.
 - **This is the scripted-fighter ceiling, not the production number.** A real
   LLM match spends most of its wall clock waiting on a provider, so production
-  throughput is *higher* in matches/min up to the provider's own rate limit,
-  and per-match latency is *worse* (60–90 s vs ~1 s here). The load test
-  isolates the part we control.
+  throughput is **lower** with the current single synchronous match worker:
+  it waits for both provider calls before advancing the match, and does not
+  serve another queued match during that wait. Per-match latency is also
+  worse. No real-provider throughput number is established by this test.
 
 ## What is NOT yet measured
 
