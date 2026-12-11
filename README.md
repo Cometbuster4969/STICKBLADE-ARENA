@@ -9,6 +9,13 @@ pinned: false
 
 # ⚔ STICKBLADE ARENA
 
+> **Remediation (see [audit follow-up](AUDIT_FOLLOWUP.md)):** benchmark spec **1.2** isolates versioned ratings;
+> blind APIs, transactional votes, trusted-proxy handling and dependencies
+> have regression fixes. Supabase requires the full schema migration before
+> deployment. See [REMEDIATION_REPORT.md](./REMEDIATION_REPORT.md) and
+> [research validation status](./research/VALIDATION_STATUS.md). This is not
+> a claim of validated model rankings or an independently earned 9+/10.
+
 [![CI](https://github.com/Cometbuster4969/STICKBLADE-ARENA/actions/workflows/ci.yml/badge.svg)](https://github.com/Cometbuster4969/STICKBLADE-ARENA/actions/workflows/ci.yml)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://www.apache.org/licenses/LICENSE-2.0)
 [![Live demo](https://img.shields.io/badge/live-stickblade--arena.vercel.app-red)](https://stickblade-arena.vercel.app)
@@ -54,17 +61,17 @@ pre-vote payload (`/api/match`, the live stream, the blind replay) and are
 only attached after the vote is cast. That is the whole point of the project,
 and it is enforced by tests (`tests/test_blind_identity.py`), not by policy.
 
-## Benchmark specification v1.0 (frozen)
+## Benchmark specification v1.2 (version-isolated)
 
 | Field | Value |
 |---|---|
-| Benchmark version | `1.0` |
+| Benchmark version | `1.2` |
 | Physics version | `1.0` |
 | Prompt version | `2` (v1 → v2 on 2026-09-08, soft cutover — see AGENTS.md §10.5) |
-| Spec fingerprint | `09de66effd02` (prompt v2) · `029281ed627a` (prompt v1 rows) |
+| Spec fingerprint | `b0efa5eaafab` (prompt v2, Pymunk **7.3.1**); legacy hashes are not pooled |
 | Match lengths | `sprint` 4 turns · `standard` 12 · `full` 24 |
-| Fallback policies | `strict` (exclude on fallback) · `operational` (default) · `demo` (never ranked) |
-| Rating | Elo, K=32, start 1000, 6-key cell: model × sharp zone × weapon × mode × arena × blindfolded |
+| Fallback policies | `strict` (default) · `operational` (viewing continuity) · `demo` (never ranked); any fallback excludes ranking |
+| Rating | Elo, K=32, start 1000, 7-key cell: model × sharp zone × weapon × mode × arena × blindfolded × spec fingerprint |
 
 The fingerprint is a hash of the frozen spec document
 (`stickblade/benchmark.py`). Every replay stores it; a replay whose
@@ -125,7 +132,7 @@ See **[tools/README.md](./tools/README.md)** for the full tool inventory.
 stickblade/         backend: physics, brains, Elo, FastAPI server, SQLite/Supabase storage
   benchmark.py      THE frozen spec + provenance/eligibility/verification helpers
   anti_gaming.py    replay forensics (exploit + degenerate-play detectors)
-stickblade-web/     Next.js 15 / React 19 frontend
+stickblade-web/     Next.js 16 / React 19 frontend
 tests/              117 pytest cases — spec, physics, determinism, API, Elo,
                     blind integrity, adversarial input, BYOK key hygiene
 tools/              offline research + ops CLIs (run_match.py is the entry point)
@@ -166,16 +173,19 @@ headless (`SDL_VIDEODRIVER=dummy`) and touches no provider.
 - **Sample sizes are small.** This is a solo project on free tiers. Leaderboard
   rows carry Wilson confidence intervals and a `provisional` flag; treat any
   row with fewer than ~30 matches as a signal, not a result.
-- **Flail is asymmetric.** On a mirrored bot batch (n=24) side B wins ~81% of
-  flail matches — the 95% interval excludes 50/50, so the configuration, not
-  the model, is deciding those fights. Flail is labelled `asymmetric` in
-  `/api/weapons` and in the UI; do not read flail matches as a like-for-like
-  comparison. Details in [research/balance_report.md](./research/balance_report.md).
+- **Historical weapon-balance inference is withdrawn.** The old flail
+  side-bias sentence was not a justified current-spec causal conclusion.
+  `/api/weapons` publishes no balance verdict until a properly designed
+  current-spec rerun exists. See [research/balance_report.json](./research/balance_report.json).
 - **LLM decisions are not reproducible from a seed.** Physics and scripted
   baselines are (verified bit-for-bit in tests); model outputs are not. What
-  is reproducible is everything around them — the action log records exactly
-  what each model chose, so a replay can be re-simulated deterministically.
-- **Cross-benchmark correlation is currently a null result.** See
+  can be reconstructed from new logs is the fight, using stored decisions
+  **and thinking-phase physics steps**. The API badge checks structure;
+  `tools/verify_replay.py` actually re-simulates frames/events. Legacy logs
+  without timing are insufficient.
+- **Research validity is not established.** The original snapshot is
+  reproducible, but post-pack data is missing. See
+  [research/VALIDATION_STATUS.md](./research/VALIDATION_STATUS.md) and
   [research/cross_benchmark_correlation_report_2026-08-04.md](./research/cross_benchmark_correlation_report_2026-08-04.md).
 
 ## License

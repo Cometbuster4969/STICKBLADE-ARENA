@@ -65,18 +65,22 @@ Run it under systemd or a supervisor; there is no built-in process manager.
   `stickblade/supabase_schema.sql` first; it is idempotent
   (`add column if not exists`), so re-running it after an upgrade is safe.
 
-Both backends degrade gracefully: if a column doesn't exist yet the write is
-retried without it, so a partially migrated database keeps serving matches.
+**Migration required before deployment.** Supabase writes and votes fail closed
+if the complete schema/RPC is missing. Run the entire SQL file; it uses a
+transaction/advisory lock and reloads PostgREST's schema cache. Old mixed Elo
+rows remain `legacy-unversioned`; they are not relabelled as current. No
+read-modify-write Elo fallback exists. Back up the database before upgrading.
 
 ---
 
 ## Frontend (Vercel)
 
 1. Import `stickblade-web/` as the project root.
-2. Set `NEXT_PUBLIC_API_BASE` to the deployed backend origin
-   (e.g. `https://pioneer37-stickman-arena.hf.space`). Leave it empty only for
-   local dev, where the Next server proxies `/api/*` to `BACKEND_ORIGIN`.
-3. Build command `next build`, output `.next`. No server-side secrets.
+2. Leave `NEXT_PUBLIC_API_BASE` empty (same-origin) and set `BACKEND_ORIGIN`
+   to the backend origin at **build time**. The Next server proxies `/api/*`.
+   Browser code never calls a sandbox-local localhost address.
+3. Use Node 22.14+ or Node 24 LTS and `npm ci && npm run build` (Next 16, webpack),
+   output `.next`. Keep all service/provider/admin credentials server-side.
 
 The Content-Security-Policy is generated in `next.config.mjs` and includes the
 backend origin in `connect-src`. **If you change the backend URL, update
@@ -91,7 +95,7 @@ The default dev setup proxies `/api/*` through Next, which is also a valid
 production topology (one container, no CORS). To do that:
 
 ```bash
-BACKEND_ORIGIN=http://127.0.0.1:8000 next build && next start
+BACKEND_ORIGIN=http://127.0.0.1:8000 npm run build && npm start
 # with NEXT_PUBLIC_API_BASE left empty
 ```
 
@@ -101,7 +105,7 @@ BACKEND_ORIGIN=http://127.0.0.1:8000 next build && next start
 
 - [ ] `/api/health` reports the provider keys you expect
 - [ ] `/api/version` `prompt_version` matches the value the frontend was built against
-- [ ] `/api/benchmark/spec` fingerprint is the one in [docs/BENCHMARK_SPEC.md](./BENCHMARK_SPEC.md) (`09de66effd02` for prompt v2; `029281ed627a` was prompt v1)
+- [ ] `/api/benchmark/spec` fingerprint is the one in [docs/BENCHMARK_SPEC.md](./BENCHMARK_SPEC.md) (`b0efa5eaafab` for prompt v2; `029281ed627a` was prompt v1)
 - [ ] A scripted match runs end to end and votes: `./tools/run_match.py verify …`
 - [ ] `CORS_ORIGINS` includes the frontend origin
 - [ ] Rate limits are production values, not the relaxed test values
@@ -114,3 +118,35 @@ prompting without a version bump, **previously recorded matches become
 non-comparable and there is no clean rollback that fixes the data** — you have
 to segment by version. This is why the spec is frozen and the fingerprint is
 asserted in CI.
+
+
+## 2026-11-01 security and upgrade requirements
+
+- Run **one application worker per instance**. Queues, rate limits and
+  tournament admission are process-local, not a distributed/durable scheduler.
+  Multi-instance deployment requires shared admission/queue infrastructure;
+  Supabase's atomic voting RPC alone does not make scheduling distributed.
+- Launch uvicorn with `--no-proxy-headers`. Only configure
+  `TRUSTED_PROXY_CIDRS` (actual proxy peers, never `0.0.0.0/0`) together with
+  `TRUSTED_IP_HEADER` after verifying your hosting proxy overwrites or safely
+  appends that header. Unconfigured forwarding headers are ignored. XFF is
+  walked right-to-left across the trusted chain. `TRUST_XFF` alone has no effect.
+- Set `ADMIN_TOKEN` server-side. Diagnostics, pinned blind canvas assignments
+  and unrevealed research exports require `X-Admin-Token`. Research runners
+  read `STICKBLADE_ADMIN_TOKEN` from their environment. Never build it into JS.
+- Reveal is **global per match after its first final vote**, not per visitor.
+  Until then, public replay prose/telemetry and model-linked aggregates are
+  withheld; public export filters unrevealed blind rows **before** its limit.
+  Admin replay/export can access full records for authorized offline research.
+- Iframe embedding is intentionally unsupported (`frame-ancestors 'none'`,
+  `X-Frame-Options: DENY`); share the replay URL instead.
+- Tournament admission reserves **size − 1** matches from both quotas and
+  caps the tournament queue (default 2). Reservations are conservative: a
+  failed/cancelled run is not automatically refunded.
+- Cost telemetry is provider-reported and remains a lower bound when timed-out
+  calls are still running or usage is missing (`usage_complete_a/b = false`).
+  It is not a reconciled provider invoice. Buddy routing can mix token prices.
+- Both Dockerfiles now require the **repository root** as build context:
+  `docker build -f stickblade/Dockerfile .` or `docker build .`. Both use the
+  hashed runtime lock and include the legacy player asset. Docker execution
+  must be validated in the target deployment (not available in the agent sandbox).

@@ -1,3 +1,7 @@
+BEGIN;
+-- Serialize deploys and keep the PK/RPC/schema cutover atomic.
+SELECT pg_advisory_xact_lock(hashtextextended('stickblade-schema-migration',0));
+
 -- STICKBLADE ARENA — Supabase schema
 -- Run this in: Supabase Dashboard -> SQL Editor -> New query -> Run
 -- Safe to run on a FRESH project AND on an existing populated database.
@@ -252,124 +256,105 @@ create index if not exists idx_tournament_matches_tid   on tournament_matches (t
 -- speeds those aggregations under HN-frontpage load.
 create index if not exists idx_matches_status_metrics   on matches            (status) where damage_dealt_a is not null;
 
--- ============================================================================
--- 3b. ATOMIC ELO UPDATE — server-side function.
---     The Python record_vote() path used to do
---         GET elo -> compute in Python -> PATCH elo
---     with no lock, which lost updates when two votes for the same
---     (model, sharp, weapon) landed within the same READ window.
---     This RPC does the whole read-modify-write inside a single
---     transaction with row-level UPSERTs, so concurrent votes serialize
---     via Postgres' MVCC + PK constraint instead of silently clobbering.
---
---     Signature:
---       apply_elo_vote(a_model, b_model, sharp, weapon, choice_model)
---     choice_model is 'a', 'b', or 'draw' (already unflipped for canvas
---     side by the caller). Returns d_a and d_b so the caller can echo
---     them back in the reveal payload.
--- ============================================================================
--- Drop any prior signatures so PostgREST doesn't cache stale versions
--- alongside the new one. Idempotent — no-op if the old sigs aren't
--- installed. Both the 4-param (pre-#2) and 6-param (#2 era) shapes are
--- dropped so we cleanly promote to the 7-param (#3) signature.
-drop function if exists apply_elo_vote(text, text, text, text, text, numeric, numeric);
-drop function if exists apply_elo_vote(text, text, text, text, text, text, text, numeric, numeric);
+-- Audit remediation: current/legacy ratings are physically isolated.
+alter table elo add column if not exists spec_fingerprint text not null default 'legacy-unversioned';
+alter table elo drop constraint if exists elo_pkey;
+alter table elo add primary key(model,sharp,weapon,mode,arena,blindfolded,spec_fingerprint);
+alter table votes add column if not exists voter_tier text not null default 'casual';
+alter table matches add column if not exists prompt_tokens_a bigint default 0;
+alter table matches add column if not exists prompt_tokens_b bigint default 0;
+alter table matches add column if not exists completion_tokens_a bigint default 0;
+alter table matches add column if not exists completion_tokens_b bigint default 0;
+alter table matches add column if not exists api_calls_a integer default 0;
+alter table matches add column if not exists api_calls_b integer default 0;
+create index if not exists idx_matches_spec on matches(spec_fingerprint,status);
 
-create or replace function apply_elo_vote(
-    a_model       text,
-    b_model       text,
-    p_sharp       text,
-    p_weapon      text,
-    p_mode        text,     -- macro | joint    (Tier-S #2)
-    p_arena       text,     -- normal | ice | low_gravity   (Tier-S #2)
-    p_blindfolded boolean,  -- Tier-S #3
-    choice_model  text,     -- 'a' | 'b' | 'draw'
-    k_factor      numeric default 32,
-    start_elo     numeric default 1000
-) returns table (d_a numeric, d_b numeric)
-language plpgsql
+-- Retire the old Elo-only RPC: calling it bypassed the match claim.
+drop function if exists apply_elo_vote(text,text,text,text,text,numeric,numeric);
+drop function if exists apply_elo_vote(text,text,text,text,text,text,text,numeric,numeric);
+drop function if exists apply_elo_vote(text,text,text,text,text,text,boolean,text,numeric,numeric);
+
+create or replace function record_match_vote(
+    p_match_id text, p_choice text,
+    p_execution text default null, p_entertainment text default null,
+    p_deserved text default null, p_confidence integer default null,
+    p_voter_tier text default 'casual'
+) returns jsonb language plpgsql security invoker set search_path = public, pg_temp
 as $$
 declare
-    ra_rating numeric;
-    rb_rating numeric;
-    ea numeric;
-    sa numeric;
-    dda numeric;
-    ddb numeric;
+    m matches%rowtype;
+    picked text;
+    ra double precision;
+    rb double precision;
+    delta double precision := 0;
+    changes jsonb := '{}'::jsonb;
 begin
-    -- Ensure both rows exist. ON CONFLICT DO NOTHING is atomic and
-    -- respects the full (model, sharp, weapon, mode, arena, blindfolded) PK.
-    insert into elo(model, sharp, weapon, mode, arena, blindfolded,
-                    rating, wins, losses, draws)
-      values (a_model, p_sharp, p_weapon, p_mode, p_arena, p_blindfolded,
-              start_elo, 0, 0, 0)
-      on conflict (model, sharp, weapon, mode, arena, blindfolded) do nothing;
-    insert into elo(model, sharp, weapon, mode, arena, blindfolded,
-                    rating, wins, losses, draws)
-      values (b_model, p_sharp, p_weapon, p_mode, p_arena, p_blindfolded,
-              start_elo, 0, 0, 0)
-      on conflict (model, sharp, weapon, mode, arena, blindfolded) do nothing;
-
-    -- Lock both rows for the duration of this txn. Row order (model asc)
-    -- prevents deadlocks when two votes concurrently touch the same pair
-    -- with reversed a/b.
-    perform 1
-      from elo
-      where (model, sharp, weapon, mode, arena, blindfolded) in
-            ((a_model, p_sharp, p_weapon, p_mode, p_arena, p_blindfolded),
-             (b_model, p_sharp, p_weapon, p_mode, p_arena, p_blindfolded))
-      order by model
-      for update;
-
-    select rating into ra_rating
-      from elo where model = a_model and sharp = p_sharp and weapon = p_weapon
-                and mode = p_mode and arena = p_arena
-                and blindfolded = p_blindfolded;
-    select rating into rb_rating
-      from elo where model = b_model and sharp = p_sharp and weapon = p_weapon
-                and mode = p_mode and arena = p_arena
-                and blindfolded = p_blindfolded;
-
-    ea := 1.0 / (1.0 + 10 ^ ((rb_rating - ra_rating) / 400.0));
-    sa := case choice_model
-              when 'a'    then 1.0
-              when 'b'    then 0.0
-              else             0.5
-          end;
-    dda := k_factor * (sa - ea);
-    ddb := k_factor * ((1.0 - sa) - (1.0 - ea));
-
-    -- Self-play (mirror match): both fighters ARE the same row. Elo
-    -- delta must be zero, and W/L should cancel to a single draw entry.
-    if a_model = b_model then
-        update elo
-           set draws = draws + 1
-         where model = a_model and sharp = p_sharp and weapon = p_weapon
-           and mode = p_mode and arena = p_arena
-           and blindfolded = p_blindfolded;
-        return query select 0::numeric, 0::numeric;
-        return;
+    if p_choice is null or p_choice not in ('a','b','draw')
+       or (p_execution is not null and p_execution not in ('a','b','draw'))
+       or (p_entertainment is not null and p_entertainment not in ('a','b','draw'))
+       or (p_deserved is not null and p_deserved not in ('a','b','draw'))
+       or (p_confidence is not null and p_confidence not between 1 and 5)
+       or p_voter_tier is null or p_voter_tier not in ('casual','expert') then
+        raise exception 'invalid vote' using errcode = '22023';
     end if;
+    select * into m from matches where id=p_match_id for update;
+    if not found or m.status is distinct from 'done' then
+        return jsonb_build_object('accepted',false);
+    end if;
+    if m.voted or exists(select 1 from votes where match_id=p_match_id) then
+        update matches set voted=true where id=p_match_id;
+        return jsonb_build_object('accepted',true,'already_voted',true);
+    end if;
+    insert into votes(id,match_id,created,choice,execution,entertainment,deserved,confidence,voter_tier)
+    values (md5(random()::text || clock_timestamp()::text),p_match_id,
+            extract(epoch from clock_timestamp()),p_choice,p_execution,p_entertainment,
+            p_deserved,p_confidence,p_voter_tier);
+    if coalesce(m.ranking_eligible,true) and not coalesce(m.fallback_used,false) and nullif(m.spec_fingerprint,'') is not null then
+        -- Canonical insert AND lock order prevents reversed-pair deadlocks.
+        insert into elo(model,sharp,weapon,mode,arena,blindfolded,spec_fingerprint)
+        select model,m.sharp,m.weapon,m.mode,m.arena,m.blindfolded,m.spec_fingerprint
+          from (select m.model_a as model union select m.model_b) candidates order by model
+        on conflict do nothing;
+        perform 1 from elo where model in (m.model_a,m.model_b)
+          and sharp=m.sharp and weapon=m.weapon and mode=m.mode and arena=m.arena
+          and blindfolded=m.blindfolded and spec_fingerprint=m.spec_fingerprint
+          order by model for update;
+        select rating into ra from elo where model=m.model_a and sharp=m.sharp
+          and weapon=m.weapon and mode=m.mode and arena=m.arena
+          and blindfolded=m.blindfolded and spec_fingerprint=m.spec_fingerprint;
+        select rating into rb from elo where model=m.model_b and sharp=m.sharp
+          and weapon=m.weapon and mode=m.mode and arena=m.arena
+          and blindfolded=m.blindfolded and spec_fingerprint=m.spec_fingerprint;
+        picked := case when not m.flip or p_choice='draw' then p_choice
+                       when p_choice='a' then 'b' else 'a' end;
+        if m.model_a=m.model_b then
+            update elo set draws=draws+1 where model=m.model_a and sharp=m.sharp
+              and weapon=m.weapon and mode=m.mode and arena=m.arena
+              and blindfolded=m.blindfolded and spec_fingerprint=m.spec_fingerprint;
+            changes := jsonb_build_object(m.model_a,0);
+        else
+            delta := 32 * ((case picked when 'a' then 1.0 when 'b' then 0.0 else 0.5 end)
+                      - 1.0/(1.0+power(10.0,(rb-ra)/400.0)));
+            update elo set rating=rating+case when model=m.model_a then delta else -delta end,
+              wins=wins+case when (model=m.model_a and picked='a') or (model=m.model_b and picked='b') then 1 else 0 end,
+              losses=losses+case when (model=m.model_a and picked='b') or (model=m.model_b and picked='a') then 1 else 0 end,
+              draws=draws+case when picked='draw' then 1 else 0 end
+              where model in (m.model_a,m.model_b) and sharp=m.sharp and weapon=m.weapon
+                and mode=m.mode and arena=m.arena and blindfolded=m.blindfolded
+                and spec_fingerprint=m.spec_fingerprint;
+            changes := jsonb_build_object(m.model_a,round(delta::numeric,1),m.model_b,round((-delta)::numeric,1));
+        end if;
+    end if;
+    update matches set voted=true where id=p_match_id;
+    return jsonb_build_object('accepted',true,'elo_change',changes,
+      'ranking_excluded',not(coalesce(m.ranking_eligible,true) and not coalesce(m.fallback_used,false) and nullif(m.spec_fingerprint,'') is not null));
+end$$;
 
-    update elo
-       set rating = rating + dda,
-           wins   = wins   + case when choice_model = 'a'    then 1 else 0 end,
-           losses = losses + case when choice_model = 'b'    then 1 else 0 end,
-           draws  = draws  + case when choice_model = 'draw' then 1 else 0 end
-     where model = a_model and sharp = p_sharp and weapon = p_weapon
-       and mode = p_mode and arena = p_arena
-       and blindfolded = p_blindfolded;
-
-    update elo
-       set rating = rating + ddb,
-           wins   = wins   + case when choice_model = 'b'    then 1 else 0 end,
-           losses = losses + case when choice_model = 'a'    then 1 else 0 end,
-           draws  = draws  + case when choice_model = 'draw' then 1 else 0 end
-     where model = b_model and sharp = p_sharp and weapon = p_weapon
-       and mode = p_mode and arena = p_arena
-       and blindfolded = p_blindfolded;
-
-    return query select dda, ddb;
+revoke all on function record_match_vote(text,text,text,text,text,integer,text) from public;
+do $$ begin
+    if exists(select 1 from pg_roles where rolname='service_role') then
+        grant execute on function record_match_vote(text,text,text,text,text,integer,text) to service_role;
+    end if;
 end$$;
 
 -- ============================================================================
@@ -382,3 +367,56 @@ alter table votes              enable row level security;
 alter table elo                enable row level security;
 alter table tournaments        enable row level security;
 alter table tournament_matches enable row level security;
+
+-- Durable observability parity with SQLite (one statement snapshot).
+create or replace function arena_metrics_snapshot() returns jsonb
+language plpgsql stable security invoker set search_path = public, pg_temp as $$
+declare
+    s record; l double precision[]; n integer; v bigint;
+begin
+    select count(*) as total,
+      count(*) filter(where status='done') as done,
+      count(*) filter(where status='error') as err,
+      count(*) filter(where status in ('queued','running')) as running,
+      count(*) filter(where voted) as voted,
+      count(*) filter(where fallback_used) as fb,
+      count(*) filter(where not ranking_eligible) as ineligible,
+      count(*) filter(where status='done' and created>=extract(epoch from now())-86400) as day_done,
+      count(*) filter(where status='error' and created>=extract(epoch from now())-86400) as day_err
+      into s from matches;
+    select count(*) into v from votes;
+    select array_agg(x order by x) into l from (
+      select latency_ms_a as x from matches where created>=extract(epoch from now())-86400
+      union all select latency_ms_b from matches where created>=extract(epoch from now())-86400
+    ) lat where x is not null;
+    n := coalesce(array_length(l,1),0);
+    return jsonb_build_object(
+      'matches',jsonb_build_object('total',s.total,'done',s.done,'error',s.err,
+        'queued_or_running',s.running,'voted',s.voted,'fallback_used',s.fb,
+        'ranking_ineligible',s.ineligible,'votes',v),
+      'rates',jsonb_build_object(
+        'completion',coalesce(round(s.done::numeric/nullif(s.total,0),4),0),
+        'error',coalesce(round(s.err::numeric/nullif(s.total,0),4),0),
+        'failure_24h',coalesce(round(s.day_err::numeric/nullif(s.day_done+s.day_err,0),4),0),
+        'fallback',coalesce(round(s.fb::numeric/nullif(s.done,0),4),0),
+        'vote_through',coalesce(round(s.voted::numeric/nullif(s.done,0),4),0)),
+      'latency_ms_24h',jsonb_build_object('n',n,
+        'p50',round(l[least(n,floor(.50*n)::integer+1)]::numeric,1),
+        'p90',round(l[least(n,floor(.90*n)::integer+1)]::numeric,1),
+        'p95',round(l[least(n,floor(.95*n)::integer+1)]::numeric,1),
+        'max',round(l[n]::numeric,1)),
+      'matches_24h',jsonb_build_object('done',s.day_done,'error',s.day_err));
+end$$;
+revoke all on function arena_metrics_snapshot() from public;
+do $$ begin
+ if exists(select 1 from pg_roles where rolname='service_role') then
+   grant execute on function arena_metrics_snapshot() to service_role;
+ end if;
+end$$;
+
+alter table matches add column if not exists usage_complete_a boolean default true;
+alter table matches add column if not exists usage_complete_b boolean default true;
+
+COMMIT;
+-- Refresh PostgREST's function/column signature cache after migration.
+NOTIFY pgrst, 'reload schema';

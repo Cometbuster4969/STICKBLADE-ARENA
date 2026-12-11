@@ -245,5 +245,52 @@
     "n": 8,
     "base_seed": 5000,
     "match_length": "standard"
+  },
+  "validation": {
+    "status": "withdrawn",
+    "reason": "Historical bot sweep is not validated current-spec balance evidence. Raw CSV has 24 recorded configurations per weapon; the supplied 15-fight correction is not reproducible from this checkout. No universal causal side-bias claim is supported.",
+    "spec_fingerprint": "029281ed627a"
+  },
+  "published_balance": {
+    "sword": {
+      "status": "withdrawn",
+      "side_a_win_rate": null,
+      "ci": null,
+      "n": null,
+      "source_spec_fingerprint": "029281ed627a",
+      "note": "Historical balance inference withdrawn. Requires an independently specified, deduplicated current-spec rerun; no current balance verdict."
+    },
+    "dagger": {
+      "status": "withdrawn",
+      "side_a_win_rate": null,
+      "ci": null,
+      "n": null,
+      "source_spec_fingerprint": "029281ed627a",
+      "note": "Historical balance inference withdrawn. Requires an independently specified, deduplicated current-spec rerun; no current balance verdict."
+    },
+    "spear": {
+      "status": "withdrawn",
+      "side_a_win_rate": null,
+      "ci": null,
+      "n": null,
+      "source_spec_fingerprint": "029281ed627a",
+      "note": "Historical balance inference withdrawn. Requires an independently specified, deduplicated current-spec rerun; no current balance verdict."
+    },
+    "flail": {
+      "status": "withdrawn",
+      "side_a_win_rate": null,
+      "ci": null,
+      "n": null,
+      "source_spec_fingerprint": "029281ed627a",
+      "note": "Historical balance inference withdrawn. Requires an independently specified, deduplicated current-spec rerun; no current balance verdict."
+    },
+    "bow": {
+      "status": "withdrawn",
+      "side_a_win_rate": null,
+      "ci": null,
+      "n": null,
+      "source_spec_fingerprint": "029281ed627a",
+      "note": "Historical balance inference withdrawn. Requires an independently specified, deduplicated current-spec rerun; no current balance verdict."
+    }
   }
 }

@@ -56,7 +56,7 @@ All of the following are CC-BY-SA 4.0:
 - **Replay JSON files** — the frame-by-frame physics + events + LLM thoughts per match, accessible via `/api/replay/{match_id}`
 - **Anonymous vote records** — vote choice + match ID + timestamp (no user identity, no IPs)
 - **Aggregate leaderboard rows** — Elo, wins/losses/draws, Wilson CIs
-- **Snapshot dumps** in this `research/` folder — `export_snapshot_*.json`, `lb_perceived_snapshot_*.json`, `lb_objective_snapshot_*.json`, `frozen_pack_v1_results.csv`
+- **Snapshot dumps** in this `research/` folder — `export_snapshot_*.json`, `lb_perceived_snapshot_*.json`, `lb_objective_snapshot_*.json`, `frozen_pack_v1_results.csv` (**not present in this checkout; historical reference only**)
 - **Any HuggingFace Dataset** published as `Pioneer37/stickblade-*` (once the daily snapshot cron ships)
 
 ## What is NOT match data

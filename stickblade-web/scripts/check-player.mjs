@@ -49,6 +49,7 @@ function makeCtx() {
 function el(id) {
   return {
     id, value: "1", textContent: "", style: {}, tagName: "DIV",
+    set innerHTML(value) { throw new Error("Replay player must use textContent, not HTML sinks"); },
     clientWidth: 1280, clientHeight: 720, width: 1280, height: 720,
     classList: { add: () => {}, remove: () => {}, toggle: () => {} },
     getContext: () => makeCtx(),

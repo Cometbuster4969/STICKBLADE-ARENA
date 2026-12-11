@@ -230,7 +230,7 @@ def _fallback_status(fb_turns_a, fb_turns_b, policy):
     fb = (fb_turns_a or 0) + (fb_turns_b or 0)
     if fb == 0:
         return "none"
-    return "excluded" if policy == "strict" else "used"
+    return "excluded"
 
 
 def _eligibility_status(eligible, status):
@@ -262,7 +262,7 @@ def _finish_row(row, prov, metrics, result_status, winner_side, method,
     policy = row["fallback_policy"]
     fb_a = int((metrics or {}).get("fallback_turns_a") or 0)
     fb_b = int((metrics or {}).get("fallback_turns_b") or 0)
-    eligible = bool(prov.get("ranking_eligible", True)) if prov else False
+    eligible = bool(prov.get("ranking_eligible", True)) and not (prov.get("fallback_used") or fb_a or fb_b) if prov else False
     row.update({
         "benchmark_version": prov.get("benchmark_version"),
         "physics_version": prov.get("physics_version"),
@@ -291,7 +291,9 @@ def _finish_row(row, prov, metrics, result_status, winner_side, method,
         # quietly inflate the scripted tally in the audit. None = unknown.
         "evidence": (DQ.evidence_class({
             "provider_used_a": prov.get("provider_used_a"),
-            "provider_used_b": prov.get("provider_used_b")})
+            "provider_used_b": prov.get("provider_used_b"),
+            "model_used_a": prov.get("model_used_a"),
+            "model_used_b": prov.get("model_used_b")})
             if result_status == "done" and prov else None),
         "status": result_status, "error": error, "match_id": match_id,
         "winner_side": winner_side,
@@ -382,7 +384,9 @@ def _http(method, url, body=None, timeout=30):
     req = urllib.request.Request(
         url, data=data, method=method,
         headers={"User-Agent": "calibration-batch/1.0",
-                 "Content-Type": "application/json"})
+                 "Content-Type": "application/json",
+                 **({"X-Admin-Token":os.environ["STICKBLADE_ADMIN_TOKEN"]}
+                    if os.environ.get("STICKBLADE_ADMIN_TOKEN") else {})})
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return json.load(r)
 
@@ -555,9 +559,9 @@ def audit(rows, token_coverage_min=0.95):
     lat.sort()
     pct = lambda p: (round(lat[min(len(lat) - 1, int(p * len(lat)))], 1)  # noqa: E731
                      if lat else None)
-    ev = {"real_provider": 0, "mixed_provider": 0, "scripted_baseline": 0}
+    ev = {key: 0 for key in DQ.EVIDENCE_LABELS}
     for r in done:
-        ev[r.get("evidence") or "scripted_baseline"] += 1
+        ev[r.get("evidence") or "unidentified"] += 1
     tok_cov = (tok_ok / real_sides) if real_sides else None
     by_pair = {}
     for r in done:
@@ -577,7 +581,10 @@ def audit(rows, token_coverage_min=0.95):
             p["draws"] += 1
         if r.get("model_requested_a") == a:
             p["left_a"] += 1
+    any_ranked_fallback = [r.get("idx") for r in done if r.get("fallback_status") != "none" and r.get("eligibility_status") == "ranking_eligible"]
     checks = {
+        "no_ranked_fallback_under_any_policy":
+            (not any_ranked_fallback, f"{len(any_ranked_fallback)} ranked fallback matches"),
         "all_matches_identify_provider_and_model":
             (ident_ok == len(done), f"{ident_ok}/{len(done)}"),
         "all_matches_record_eligibility_status":

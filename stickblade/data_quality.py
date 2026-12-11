@@ -13,7 +13,8 @@ decided**, not by who was requested:
                        provider (openrouter / groq / openai / google, …)
     mixed_provider     one side was a real provider, the other a scripted
                        brain (a declared bot/mock, or a substitute)
-    scripted_baseline  neither side was a real provider
+    scripted_baseline  both sides explicitly recorded scripted decisions
+    unidentified       either side lacks actual provider/model identity
 
 A requested model whose slot was served by a scripted stand-in (no API key,
 provider outage with fallback) counts as *scripted* here even though the
@@ -25,7 +26,7 @@ were ranking-eligible, how many involved a fallback, how many are missing
 provider-reported token usage, when the model last played and under which
 benchmark version. Two labels summarise it:
 
-    evidence   scripted_baseline | mixed_provider | real_provider
+    evidence   unidentified | scripted_baseline | mixed_provider | real_provider
     status     ranking_eligible  | exploratory_only | reference_baseline
 
 `status` is deliberately conservative: a model is `ranking_eligible` only
@@ -37,6 +38,7 @@ Everything here is a pure function over match rows so both storage backends
 (SQLite, Supabase) and the offline tools share one definition, and the tests
 can pin it to hand-built rows.
 """
+
 from __future__ import annotations
 
 import time
@@ -60,6 +62,7 @@ EVIDENCE_LABELS = {
     "real_provider": "Real-provider result",
     "mixed_provider": "Mixed-provider result",
     "scripted_baseline": "Scripted baseline",
+    "unidentified": "Unidentified evidence",
 }
 STATUS_LABELS = {
     "ranking_eligible": "Ranking eligible",
@@ -105,7 +108,7 @@ def side_view(row: dict, side: str) -> dict:
     real = is_real_provider(provider)
     return {
         "model": model,
-        "model_used": row.get(f"model_used_{side}") or model,
+        "model_used": row.get(f"model_used_{side}"),
         "provider": provider,
         "real": real,
         "declared_baseline": is_declared_baseline(model),
@@ -120,6 +123,14 @@ def side_view(row: dict, side: str) -> dict:
 
 
 def evidence_class(row: dict) -> str:
+    # A requested roster id is not proof of who actually decided. Missing
+    # provenance must never turn into an affirmative scripted/real label.
+    if any(
+        not str(row.get(f"{field}_{side}") or "").strip()
+        for side in ("a", "b")
+        for field in ("provider_used", "model_used")
+    ):
+        return "unidentified"
     a = is_real_provider(row.get("provider_used_a"))
     b = is_real_provider(row.get("provider_used_b"))
     if a and b:
@@ -139,17 +150,14 @@ def classify_match(row: dict) -> dict:
     return {
         "evidence": ev,
         "evidence_label": EVIDENCE_LABELS[ev],
-        "ranking_eligible": eligible,
+        "ranking_eligible": eligible and not fallback,
+        "stored_ranking_eligible": eligible,
         "fallback_used": fallback,
         "tokens_missing": a["tokens_missing"] or b["tokens_missing"],
-        "provider_identified": all(
-            (s["provider"] or "").strip() != "" for s in (a, b)),
-        "model_identified": all(
-            (s["model_used"] or "").strip() != "" for s in (a, b)),
-        # Strict mode must never rank a match that fell back. If a stored
-        # row violates that, downstream consumers should see it.
-        "silent_fallback": (fallback and eligible
-                            and (row.get("fallback_policy") == "strict")),
+        "provider_identified": all((s["provider"] or "").strip() != "" for s in (a, b)),
+        "model_identified": all((s["model_used"] or "").strip() != "" for s in (a, b)),
+        # Detect any stored eligibility violation, regardless of policy.
+        "silent_fallback": fallback and eligible,
     }
 
 
@@ -162,6 +170,7 @@ def _new_model_bucket(model):
         "real_provider_matches": 0,
         "mixed_provider_matches": 0,
         "scripted_matches": 0,
+        "unidentified_matches": 0,
         # this model's own side was served by a real provider
         "own_side_real_matches": 0,
         "ranking_eligible_matches": 0,
@@ -194,8 +203,12 @@ def rollup_models(rows) -> dict:
         eligible = r.get("ranking_eligible")
         eligible = True if eligible is None else bool(eligible)
         fallback = bool(r.get("fallback_used"))
+        seen_models = set()
         for side in ("a", "b"):
             s = side_view(r, side)
+            if s["model"] in seen_models:
+                continue
+            seen_models.add(s["model"])
             if not s["model"]:
                 continue
             m = out.setdefault(s["model"], _new_model_bucket(s["model"]))
@@ -204,55 +217,73 @@ def rollup_models(rows) -> dict:
                 m["real_provider_matches"] += 1
             elif ev == "mixed_provider":
                 m["mixed_provider_matches"] += 1
-            else:
+            elif ev == "scripted_baseline":
                 m["scripted_matches"] += 1
+            else:
+                m["unidentified_matches"] += 1
             if s["real"]:
                 m["own_side_real_matches"] += 1
-                if eligible:
+                if eligible and not fallback and ev == "real_provider":
                     m["real_ranked_matches"] += 1
                 if s["tokens_reported"]:
                     m["token_reported_matches"] += 1
                 else:
                     m["token_missing_matches"] += 1
-            if eligible:
+            if eligible and not fallback:
                 m["ranking_eligible_matches"] += 1
             if fallback:
                 m["fallback_matches"] += 1
             if created:
-                m["first_match_at"] = (created if m["first_match_at"] is None
-                                       else min(m["first_match_at"], created))
-                m["last_match_at"] = (created if m["last_match_at"] is None
-                                      else max(m["last_match_at"], created))
+                m["first_match_at"] = (
+                    created
+                    if m["first_match_at"] is None
+                    else min(m["first_match_at"], created)
+                )
+                m["last_match_at"] = (
+                    created
+                    if m["last_match_at"] is None
+                    else max(m["last_match_at"], created)
+                )
             bv = r.get("benchmark_version")
             if bv:
                 m["benchmark_versions"].add(str(bv))
             if s["provider"]:
-                m["providers"][s["provider"]] = \
-                    m["providers"].get(s["provider"], 0) + 1
+                m["providers"][s["provider"]] = m["providers"].get(s["provider"], 0) + 1
     for m in out.values():
         _finalise_model(m)
     return out
 
 
 def _finalise_model(m: dict) -> dict:
-    if m["declared_baseline"]:
+    if m["unidentified_matches"] or not m["matches"]:
+        evidence = "unidentified"
+        status = "reference_baseline" if m["declared_baseline"] else "exploratory_only"
+    elif m["declared_baseline"]:
         evidence = "scripted_baseline"
         status = "reference_baseline"
     else:
         if m["own_side_real_matches"] == 0:
             evidence = "scripted_baseline"
-        elif m["own_side_real_matches"] == m["matches"] and \
-                m["scripted_matches"] == 0 and m["mixed_provider_matches"] == 0:
+        elif (
+            m["own_side_real_matches"] == m["matches"]
+            and m["scripted_matches"] == 0
+            and m["mixed_provider_matches"] == 0
+        ):
             evidence = "real_provider"
         else:
             evidence = "mixed_provider"
-        status = ("ranking_eligible"
-                  if m["real_ranked_matches"] >= MIN_REAL_RANKED
-                  else "exploratory_only")
+        status = (
+            "ranking_eligible"
+            if m["real_ranked_matches"] >= MIN_REAL_RANKED
+            else "exploratory_only"
+        )
     m["evidence"] = evidence
     m["evidence_label"] = EVIDENCE_LABELS[evidence]
     m["status"] = status
     m["status_label"] = STATUS_LABELS[status]
+    m["unidentified_share"] = (
+        round(m["unidentified_matches"] / m["matches"], 4) if m["matches"] else None
+    )
     m["benchmark_versions"] = sorted(m["benchmark_versions"])
     m["min_real_ranked"] = MIN_REAL_RANKED
     return m
@@ -281,8 +312,8 @@ def summary(rows, now=None) -> dict:
     """
     now = time.time() if now is None else now
     done = [r for r in rows if r.get("status") in (None, "done")]
-    counts = {"real_provider": 0, "mixed_provider": 0, "scripted_baseline": 0}
-    real_ranked = fallback = silent = 0
+    counts = {key: 0 for key in EVIDENCE_LABELS}
+    real_ranked = fallback = silent = eligible_matches = 0
     tok_reported = tok_missing = 0
     unidentified = 0
     last = None
@@ -290,13 +321,19 @@ def summary(rows, now=None) -> dict:
     for r in done:
         c = classify_match(r)
         counts[c["evidence"]] += 1
-        if c["evidence"] == "real_provider" and c["ranking_eligible"]:
+        if (
+            c["evidence"] == "real_provider"
+            and c["ranking_eligible"]
+            and not c["fallback_used"]
+        ):
             real_ranked += 1
+        if c["ranking_eligible"]:
+            eligible_matches += 1
         if c["fallback_used"]:
             fallback += 1
         if c["silent_fallback"]:
             silent += 1
-        if c["evidence"] != "scripted_baseline":
+        if any(side_view(r, side)["real"] for side in ("a", "b")):
             if c["tokens_missing"]:
                 tok_missing += 1
             else:
@@ -312,7 +349,11 @@ def summary(rows, now=None) -> dict:
         if r.get("benchmark_version"):
             versions.add(str(r["benchmark_version"]))
     n = len(done)
-    if counts["real_provider"] == 0:
+    if counts["unidentified"]:
+        level = "unidentified"
+    elif not n:
+        level = "no_data"
+    elif counts["real_provider"] == 0 and counts["mixed_provider"] == 0:
         level = "scripted_only"
     elif real_ranked < MIN_REAL_FOR_BOARD:
         level = "insufficient_real"
@@ -325,28 +366,40 @@ def summary(rows, now=None) -> dict:
         "mixed_provider_matches": counts["mixed_provider"],
         "scripted_matches": counts["scripted_baseline"],
         "real_ranked_matches": real_ranked,
+        "ranking_eligible_matches": eligible_matches,
         "fallback_matches": fallback,
         "silent_fallback_matches": silent,
-        "unidentified_matches": unidentified,
+        "unidentified_matches": counts["unidentified"],
+        "unidentified_share": round(counts["unidentified"] / n, 4) if n else None,
         "token_reported_matches": tok_reported,
         "token_missing_matches": tok_missing,
-        "token_coverage": (round(tok_reported / billable, 4)
-                           if billable else None),
+        "token_coverage": (round(tok_reported / billable, 4) if billable else None),
         "last_match_at": last,
         "benchmark_versions": sorted(versions),
         "evidence_level": level,
         "min_real_for_board": MIN_REAL_FOR_BOARD,
         "min_real_ranked_per_model": MIN_REAL_RANKED,
         "infrastructure_validated": n > 0,
-        "model_conclusions_validated": level == "real",
+        "model_data_sufficient": level == "real",
+        # Sample count is a necessary gate, not independent validation.
+        "model_conclusions_validated": False,
         "note": {
-            "scripted_only": ("Every recorded match was fought by scripted "
-                              "baselines. The infrastructure is validated; "
-                              "no conclusion about any model is."),
-            "insufficient_real": (f"Fewer than {MIN_REAL_FOR_BOARD} "
-                                  "real-provider ranked matches exist. "
-                                  "Treat every ranking as exploratory."),
-            "real": ("Real-provider data present. Rankings remain subject "
-                     "to the per-pair separability test."),
+            "no_data": "No completed matches are available for this scope.",
+            "unidentified": "Some matches lack actual provider/model provenance. Unknown evidence is not a scripted baseline or a validated model result.",
+            "scripted_only": (
+                "Every recorded match was fought by scripted "
+                "baselines. The infrastructure is validated; "
+                "no conclusion about any model is."
+            ),
+            "insufficient_real": (
+                f"Fewer than {MIN_REAL_FOR_BOARD} "
+                "real-provider ranked matches exist. "
+                "Treat every ranking as exploratory."
+            ),
+            "real": (
+                "Real-provider sample floor met. Independent calibration, "
+                "human agreement and per-pair separability are still required; "
+                "sample size alone does not validate model conclusions."
+            ),
         }[level],
     }

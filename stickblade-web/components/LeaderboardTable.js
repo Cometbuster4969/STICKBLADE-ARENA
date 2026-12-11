@@ -49,7 +49,7 @@ function SampleSize({ n, winPct, provisional }) {
       {n} {n === 1 ? "match" : "matches"}
       {provisional
         ? <span style={{ color: "var(--gold)" }}> · provisional</span>
-        : winPct != null && <span> · {winPct}% wins</span>}
+        : winPct != null && <span> · {winPct}% vote score</span>}
     </span>
   );
 }
@@ -59,7 +59,7 @@ function SampleSize({ n, winPct, provisional }) {
     numbers the backend actually has for that slice — no invented history. */
 function WhyThisRank({ row, obj, columns }) {
   const ci = fmtWinRateCi(row);
-  const degraded = obj ? Math.round((obj.fallback_rate || 0) * (obj.matches || 0)) : null;
+  const degraded = obj?.fallback_matches ?? null;
   return (
     <tr>
       <td colSpan={columns} style={{ padding: 0 }}>
@@ -73,7 +73,7 @@ function WhyThisRank({ row, obj, columns }) {
             </dd>
             <dt>Matches</dt>
             <dd>{row.wins}W / {row.losses}L / {row.draws}D · N={row.n}</dd>
-            <dt>Win rate</dt>
+            <dt>Vote win score</dt>
             <dd>
               {ci ? `${ci.center}% (95% CI ${ci.lo}–${ci.hi})` : "no votes yet"}
             </dd>
@@ -94,6 +94,7 @@ function WhyThisRank({ row, obj, columns }) {
                     {row.data_quality.real_provider_matches} real-provider ·{" "}
                     {row.data_quality.mixed_provider_matches} mixed ·{" "}
                     {row.data_quality.scripted_matches} scripted ·{" "}
+                    {row.data_quality.unidentified_matches || 0} unidentified ·{" "}
                     {row.data_quality.ranking_eligible_matches} ranking-eligible ·{" "}
                     {row.data_quality.fallback_matches} fallback ·{" "}
                     {row.data_quality.token_missing_matches} missing tokens
@@ -110,15 +111,15 @@ function WhyThisRank({ row, obj, columns }) {
               <>
                 <dt>Damage/turn</dt>
                 <dd>{obj.damage_per_turn}</dd>
-                <dt>Hit rate</dt>
-                <dd>{Math.round((obj.hit_rate || 0) * 100)}%
+                <dt>Contacts/decision</dt>
+                <dd>{obj.contacts_per_decision == null ? "—" : `${Number(obj.contacts_per_decision).toFixed(2)}× contacts/decision`}
                   {" "}({obj.hits_landed}/{obj.hits_attempted})</dd>
                 <dt>Avg distance</dt>
                 <dd>{obj.avg_distance}px</dd>
                 <dt>Degraded</dt>
                 <dd>
                   {degraded} of {obj.matches} matches used the scripted fallback
-                  {" "}({Math.round((obj.fallback_rate || 0) * 100)}%)
+                  {" "}({Math.round((obj.fallback_match_rate || 0) * 100)}%)
                 </dd>
               </>
             )}
@@ -140,7 +141,8 @@ export default function LeaderboardTable({ rows, compact = false, objective = {}
   const [open, setOpen] = useState(null);
   // `compact` = drop the "D"raws column and cap to top 10 so the sidebar
   // leaderboard on the fight page stays vertical without horizontal scroll.
-  if (!rows?.length) {
+  if (rows == null) return <div role="status">Loading ratings for this cell…</div>;
+  if (!rows.length) {
     return (
       <div className="empty">
         <div className="empty-t">No human-voted ratings yet for this cell.</div>
@@ -179,7 +181,7 @@ export default function LeaderboardTable({ rows, compact = false, objective = {}
             {!compact && (
               <th className="r"
                   title="Win-rate with 95% Wilson score confidence interval. Draws count as half-wins per Elo convention.">
-                Win% (95% CI)
+                Vote score (95% CI)
               </th>
             )}
             <th className="r">W</th>
@@ -194,7 +196,7 @@ export default function LeaderboardTable({ rows, compact = false, objective = {}
             const n = (r.wins || 0) + (r.losses || 0) + (r.draws || 0);
             const isProvisional = n < PROVISIONAL_N;
             const ci = fmtWinRateCi(r);
-            const key = r.model + (r.sharp || "");
+            const key = [r.model, r.sharp, r.weapon, r.mode, r.arena, r.blindfolded, r.spec_fingerprint].join("|");
             const isOpen = open === key;
             return (
               <Fragment key={key}>
@@ -202,7 +204,7 @@ export default function LeaderboardTable({ rows, compact = false, objective = {}
                     className={rank === 1 ? "rank-1" : ""}
                     style={isProvisional ? { opacity: 0.82 } : undefined}>
                   <td><Medal rank={rank} /></td>
-                  <td className="model">{r.name || r.model}</td>
+                  <td className="model">{r.name || r.model}<div style={{fontSize:10,color:"var(--dim)"}}>{r.weapon} · {r.sharp} · {r.mode} · {r.arena}{r.blindfolded === true ? " · blindfolded" : ""}</div></td>
                   <td className="r elo">
                     {r.rating}
                     <TrendArrow rating={r.rating} />
@@ -221,7 +223,7 @@ export default function LeaderboardTable({ rows, compact = false, objective = {}
                   {!compact && (
                     <td className="r" style={{ color: "var(--dim)", fontSize: "0.85em" }}>
                       {ci ? (
-                        <span title={`True win-rate is 95% likely to be in [${ci.lo}%, ${ci.hi}%]. Wider = less data.`}>
+                        <span title={`95% Wilson interval for the half-draw vote score: [${ci.lo}%, ${ci.hi}%]. Wider = less data.`}>
                           <b style={{ color: "var(--text)" }}>{ci.center}%</b>
                           <span style={{ color: "var(--mute)" }}>{" ("}{ci.lo}–{ci.hi}{")"}</span>
                         </span>

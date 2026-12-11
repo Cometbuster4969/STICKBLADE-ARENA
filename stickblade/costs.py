@@ -26,6 +26,7 @@ Two honesty constraints shape the output:
 from __future__ import annotations
 
 import json
+import math
 import os
 
 # USD per 1M tokens. Snapshot only — override with STICKBLADE_PRICES_JSON
@@ -129,6 +130,7 @@ def rollup(rows, days=30, now=None):
     total_usd = 0.0
     matches = reported = unreported = offline = 0
     by_model = {}
+    accounting_incomplete = False
     for r in rows:
         try:
             created = float(r.get("created") or 0)
@@ -140,17 +142,21 @@ def rollup(rows, days=30, now=None):
         ct = _int(r.get("completion_tokens_a")) + _int(r.get("completion_tokens_b"))
         api = _int(r.get("api_calls_a")) + _int(r.get("api_calls_b"))
         matches += 1
+        row_incomplete = any(r.get("usage_complete_"+side) is False or r.get("usage_complete_"+side) == 0 for side in ("a","b"))
+        accounting_incomplete |= row_incomplete
         # No usage reported AND no API calls: a scripted/mock match, which
         # genuinely costs nothing. Reported-but-zero would be a provider
         # that omits usage — unreported, and a lower bound.
         if api == 0 and pt == 0 and ct == 0:
             scripted = (r.get("provider_used_a") or "") == "scripted" and \
                        (r.get("provider_used_b") or "") == "scripted"
-            if scripted or not (r.get("provider_used_a") or r.get("provider_used_b")):
+            if not row_incomplete and (scripted or not (r.get("provider_used_a") or r.get("provider_used_b"))):
                 offline += 1                  # genuinely $0, not missing data
                 continue
             unreported += 1
             continue
+        if api > 0 and pt == 0 and ct == 0:
+            accounting_incomplete = True
         reported += 1
         total_prompt += pt
         total_completion += ct
@@ -178,7 +184,7 @@ def rollup(rows, days=30, now=None):
         "matches_offline": offline,
         # True only when every billable match reported usage. Otherwise the
         # cost is a floor, and the caller must say so.
-        "complete": unreported == 0,
+        "complete": unreported == 0 and not accounting_incomplete,
         "prompt_tokens": total_prompt,
         "completion_tokens": total_completion,
         "usd_total": round(total_usd, 4),
@@ -191,12 +197,17 @@ def rollup(rows, days=30, now=None):
 
 # --------------------------------------------------------------- §34 budget
 def budgets():
-    """Daily/monthly budget limits in USD (0 = unset)."""
+    """Positive daily/monthly limits, or None for unset/legacy zero.
+
+    A literal zero historically disabled enforcement; retain that env
+    behavior but never publish it as a zero-dollar spend allowance.
+    """
     def _f(name, default=0.0):
         try:
-            return float(os.environ.get(name, default))
+            value = float(os.environ.get(name, default))
+            return value if math.isfinite(value) and value > 0 else None
         except (TypeError, ValueError):
-            return default
+            return None
     return {"daily_usd": _f("BUDGET_DAILY_USD"),
             "monthly_usd": _f("BUDGET_MONTHLY_USD")}
 

@@ -187,6 +187,6 @@ def test_leaderboard_rows_publish_uncertainty_and_eligibility():
     assert row["n"] == 6
     assert row["win_rate"] == 1.0
     assert 0.0 < row["win_rate_lo"] <= row["win_rate_hi"] <= 1.0
-    assert row["benchmark_version"] == "1.0"
+    assert row["benchmark_version"] == "1.2"
     assert row["provisional"] is True          # <10 matches
-    assert row["eligible"] is True             # >=5 matches
+    assert row["eligible"] is False            # missing real-provider provenance; N alone is insufficient

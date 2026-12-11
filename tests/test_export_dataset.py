@@ -205,3 +205,22 @@ def test_empty_release_is_valid(tmp_path):
     assert man["ratings_snapshot"]["rows"] == []
     ok, _ = X.verify_release(out, bootstraps=5, verbose=False)
     assert ok
+
+
+def test_release_refuses_cross_fingerprint_rating_pooling_before_writing(tmp_path):
+    rows = [
+        _export_row(mid='old', spec_fingerprint='old-spec', votes=[{'id':'old-v','choice':'a','created':1.0}]),
+        _export_row(mid='new', spec_fingerprint='new-spec', votes=[{'id':'new-v','choice':'b','created':2.0}]),
+    ]
+    tables=X.build_tables(rows,{},'mixed')
+    with pytest.raises(ValueError,match='Cannot pool rating fingerprints'):
+        X.ratings_snapshot(tables,bootstraps=0)
+    with pytest.raises(ValueError,match='Cannot pool rating fingerprints'):
+        X.write_release(tables,tmp_path,'mixed',{'source':'test'},bootstraps=0)
+    assert not (tmp_path/'mixed').exists()
+
+
+def test_backend_loader_refuses_a_truncated_release(monkeypatch):
+    monkeypatch.setattr(X, 'fetch_json', lambda *args, **kwargs: {'truncated': True, 'matches': []})
+    with pytest.raises(ValueError, match='truncated'):
+        X.load_backend('https://example.invalid')

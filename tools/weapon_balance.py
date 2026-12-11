@@ -14,7 +14,7 @@ Balance targets (§9):
     * no arena that decides most matches before model decisions matter
 
 Because every fighter here is a deterministic bot, a >60% weapon win rate
-means the WEAPON is carrying the outcome, not the model — exactly the
+is a descriptive warning requiring a balanced, independent replication — exactly the
 confound the benchmark has to rule out before human-vote Elo means
 anything.
 
@@ -47,9 +47,9 @@ def zone_sets_for(weapon):
 def sweep(weapons, arenas, bots, n, match_length, base_seed, verbose=True):
     """Run every weapon x arena combination through a balanced batch.
 
-    Fighters are always the SAME pair of bots, mirrored across canvas
-    sides, so any win-rate deviation is attributable to the configuration
-    rather than to a fighter skill gap.
+    Fighters are a fixed pair of bots. Alternating sides alone does not
+    remove confounding with sharp-zone rotation or correlated outcomes;
+    this sweep is descriptive, not a causal side-bias experiment.
     """
     rows = []
     combos = list(itertools.product(weapons, arenas))
@@ -148,7 +148,7 @@ def verdict(rows_by_weapon):
             flags.append(
                 f"⚠ {r['weapon']}: side bias {rate} (95% CI "
                 f"[{lo}, {hi}]) excludes 50/50 on a mirrored bot batch — "
-                f"the configuration, not the model, is deciding matches")
+                f"descriptive side imbalance; causal attribution is not established")
         elif abs((rate or 0.5) - 0.5) > 0.10:
             flags.append(
                 f"• {r['weapon']}: point estimate {rate} is off 50/50 but the "
@@ -190,8 +190,8 @@ def render_md(rows, by_weapon, by_arena, by_zone, flags, meta):
         f"{meta['base_seed']}+, match length `{meta['match_length']}`.",
         "",
         "Mirrored means the same two scripted bots swap canvas sides on "
-        "alternating matches — so any deviation from a 50/50 win rate is "
-        "attributable to the configuration, not to fighter skill.",
+        "alternating matches. This is descriptive only: sharp-zone/side "
+        "confounding and outcome dependence require a separate design audit.",
         "",
     ]
     head += ["## How to read this", "",

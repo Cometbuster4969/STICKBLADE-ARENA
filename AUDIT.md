@@ -1,3 +1,5 @@
+> **Historical audit:** Not a current deployment or working-tree assessment. See [AUDIT_FOLLOWUP.md](AUDIT_FOLLOWUP.md) for the current local fixes, evidence and outstanding deployment/research gates.
+
 # Stickblade Arena Audit & Resolution
 
 **Audit date:** 2026-09-08

@@ -41,7 +41,7 @@ export default function IntegrityBadge({ matchId, compact = false }) {
         <span className={`badge ${rep.ok ? "ok" : "bad"}`}
               title={rep.ok ? "All integrity checks passed"
                             : `Failed: ${failed.join(", ")}`}>
-          {rep.ok ? "✓ verified" : `✗ ${failed.length} failed`}
+          {rep.ok ? "✓ structure checked" : `✗ ${failed.length} failed`}
         </span>
         {!rep.ranking_eligible && (
           <span className="badge warn" title={rep.fallback_policy}>
@@ -65,7 +65,7 @@ export default function IntegrityBadge({ matchId, compact = false }) {
       <div style={{ display: "flex", gap: 8, flexWrap: "wrap",
                     margin: "10px 0" }}>
         <span className={`badge ${rep.ok ? "ok" : "bad"}`}>
-          {rep.ok ? "✓ reproducible" : "✗ not reproducible"}
+          {rep.ok ? "✓ structural checks passed" : "✗ structural checks failed"}
         </span>
         <span className={`badge ${rep.ranking_eligible ? "ok" : "warn"}`}>
           {rep.ranking_eligible ? "ranked" : "unranked"}
@@ -119,9 +119,10 @@ export default function IntegrityBadge({ matchId, compact = false }) {
       )}
       <p style={{ marginTop: 10, fontSize: 12, color: "var(--dim)",
                   lineHeight: 1.6 }}>
-        LLM decisions are not reproducible from a seed — only the physics and
-        scripted brains are. Reproducibility here means the stored action log
-        plus the seed reconstruct this exact fight.
+        These checks validate structure and version compatibility, not physics
+        reconstruction. The offline replay verifier can re-simulate new logs
+        with recorded thinking steps. Provider outputs cannot be regenerated
+        from a seed.
       </p>
     </div>
   );

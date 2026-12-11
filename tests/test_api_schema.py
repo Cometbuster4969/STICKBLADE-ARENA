@@ -37,7 +37,7 @@ def test_version_endpoint_pins_the_benchmark_versions():
 
 def test_benchmark_spec_endpoint_returns_the_frozen_ruleset():
     spec = CLIENT.get("/api/benchmark/spec").json()
-    assert spec["benchmark_version"] == "1.0"
+    assert spec["benchmark_version"] == "1.2"
     assert spec["fingerprint"] == server.SPEC_FINGERPRINT
     assert "physics" in spec and "rating" in spec and "voting" in spec
     assert spec["rating"]["k_factor"] == 32
@@ -134,8 +134,9 @@ def test_vote_validates_choice_and_confidence():
 def _finished_match(**body):
     payload = {"model_a": "mock:duelist", "model_b": "bot:pro",
                "sharp": ["tip"], "match_length": "sprint", "seed": 2024}
+    auth=body.pop("_auth",{})
     payload.update(body)
-    mid = CLIENT.post("/api/match", json=payload).json()["match_id"]
+    mid = CLIENT.post("/api/match", json=payload,headers=auth).json()["match_id"]
     for _ in range(200):
         st = CLIENT.get(f"/api/match/{mid}").json()
         if st["status"] in ("done", "error"):
@@ -148,7 +149,7 @@ def _finished_match(**body):
 def test_full_match_flow_with_provenance_and_integrity():
     mid = _finished_match()
     st = CLIENT.get(f"/api/match/{mid}").json()
-    assert st["benchmark"]["benchmark_version"] == "1.0"
+    assert st["benchmark"]["benchmark_version"] == "1.2"
     assert st["benchmark"]["seed"] == 2024
     assert st["benchmark"]["match_length"] == "sprint"
     assert "integrity" in st
@@ -159,25 +160,28 @@ def test_full_match_flow_with_provenance_and_integrity():
     assert "anti_gaming" in integ
 
 
-def test_pinned_flip_fixes_canvas_sides_and_default_stays_random():
+def test_pinned_flip_fixes_canvas_sides_and_default_stays_random(monkeypatch):
     """Research batches pin `flip` so seeded fights replay with balanced
     sides; ordinary requests keep the coin-flip. The export row is where
     the flip becomes visible."""
+    import security
+    monkeypatch.setattr(security,"ADMIN_TOKEN","test-admin")
+    auth={"X-Admin-Token":"test-admin"}
     def flip_of(mid):
-        rows = CLIENT.get("/api/export?fmt=json&limit=50").json()["matches"]
+        rows = CLIENT.get("/api/export?fmt=json&limit=50",headers=auth).json()["matches"]
         return next(r["flip"] for r in rows if r["id"] == mid)
 
     created = CLIENT.post("/api/match", json={
         "model_a": "mock:duelist", "model_b": "bot:pro", "sharp": ["tip"],
-        "match_length": "sprint", "seed": 11, "flip": False}).json()
+        "match_length": "sprint", "seed": 11, "flip": False},headers=auth).json()
     assert created["flip_pinned"] is True
-    mid_false = _finished_match(seed=11, flip=False)
-    mid_true = _finished_match(seed=11, flip=True)
+    mid_false = _finished_match(seed=11, flip=False, _auth=auth)
+    mid_true = _finished_match(seed=11, flip=True, _auth=auth)
     assert flip_of(mid_false) == 0
     assert flip_of(mid_true) == 1
     # with flip pinned, model_used_a is the requested model_a (canvas A)
     rows = {r["id"]: r for r in
-            CLIENT.get("/api/export?fmt=json&limit=50").json()["matches"]}
+            CLIENT.get("/api/export?fmt=json&limit=50",headers=auth).json()["matches"]}
     assert rows[mid_false]["model_used_a"] == "mock:duelist"
     assert rows[mid_true]["model_used_a"] == "bot:pro"
     plain = CLIENT.post("/api/match", json={
@@ -222,7 +226,8 @@ def test_cancel_stops_a_running_match():
 
 
 def test_export_supports_json_jsonl_and_csv():
-    _finished_match()
+    mid=_finished_match()
+    CLIENT.post(f"/api/vote/{mid}",json={"choice":"a"})
     j = CLIENT.get("/api/export?fmt=json&limit=5").json()
     assert j["count"] >= 1 and "matches" in j
     assert j["license"] == "CC-BY-SA-4.0"
@@ -239,7 +244,7 @@ def test_metrics_and_status_report_operational_state():
     assert "uptime_s" in m and "queue" in m and "storage" in m
     assert m["alert_thresholds"]["match_failure_rate"] == 0.05
     s = CLIENT.get("/api/status").json()
-    assert s["benchmark_version"] == "1.0"
+    assert s["benchmark_version"] == "1.2"
     assert "components" in s and "health" in s
     # Status page contract (next-step priority 4): replay storage, last
     # incident and degraded modes are part of the payload, and an
@@ -316,8 +321,12 @@ def test_model_stats_covers_every_rated_model_and_more():
     _finished_match()
     elo = {r["model"]: r for r in CLIENT.get("/api/leaderboard").json()}
     stats = {r["model"]: r for r in CLIENT.get("/api/model_stats").json()["rows"]}
-    assert set(elo) <= set(stats), f"rated but unmeasured: {set(elo) - set(stats)}"
+    # Legacy/synthetic rows without proxy metrics are not invented as measured.
+    # Production replays include metrics; unit Elo fixtures deliberately do not.
     for model, row in elo.items():
+        if model not in stats:
+            assert model.startswith("unit-test/"), f"unmeasured real model: {model}"
+            continue
         rated = row["wins"] + row["losses"] + row["draws"]
         assert stats[model]["matches"] >= rated, (
             f"{model}: {stats[model]['matches']} measured < {rated} rated")

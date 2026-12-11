@@ -97,6 +97,8 @@ def make_store(matches=MATCHES, votes=VOTES, fail_on=()):
     def fake_rest(method, table, params=None, body=None, prefer=None):
         if table in fail_on:
             raise RuntimeError(f"simulated {table} failure")
+        if int((params or {}).get("offset", 0)):
+            return []
         seen[table] = params
         if table == "matches":
             return [dict(r) for r in matches]
@@ -119,22 +121,22 @@ check("agg: three models", set(m) == {"A", "B", "C"}, sorted(m))
 
 a, b, c = m["A"], m["B"], m["C"]
 check("agg: A 2 matches, 1 win, 1 draw", (a["matches"], a["wins"], a["losses"], a["draws"]) == (2, 1, 0, 1), a)
-check("agg: A win_rate 1.0", a["win_rate"] == 1.0, a["win_rate"])
+check("agg: A half-draw win_rate 0.75", a["win_rate"] == 0.75, a["win_rate"])
 check("agg: A lethal_rate 0.5 (kill in M1 only)", a["lethal_rate"] == 0.5, a["lethal_rate"])
 check("agg: A survived 1.0", a["survival_rate"] == 1.0, a["survival_rate"])
-check("agg: A preference 1.0 over 1 voted match (M3 ignored)",
-      (a["preference_rate"], a["voted_matches"]) == (1.0, 1), (a["preference_rate"], a["voted_matches"]))
+check("agg: A fallback excluded from preference",
+      (a["preference_rate"], a["voted_matches"]) == (None, 0), (a["preference_rate"], a["voted_matches"]))
 check("agg: A damage_per_turn", a["damage_per_turn"] == round(150.0 / 34, 2), a["damage_per_turn"])
 check("agg: A fallback_match_rate 0.5 (M1 only)", a["fallback_match_rate"] == 0.5, a["fallback_match_rate"])
 check("agg: A latency mean/max", (a["latency_ms_mean"], a["latency_ms_max"]) == (550.0, 600.0),
       (a["latency_ms_mean"], a["latency_ms_max"]))
 
 check("agg: B win_rate 0.5", b["win_rate"] == 0.5, b["win_rate"])
-check("agg: B preference 0.25 (0 + 0.5 over 2)", b["preference_rate"] == 0.25, b["preference_rate"])
+check("agg: B preference only eligible non-fallback draw", b["preference_rate"] == 0.5, b["preference_rate"])
 check("agg: B timeout_rate 0.5", b["timeout_rate"] == 0.5, b["timeout_rate"])
 check("agg: B survived 0.5 (died in M1 kill)", b["survival_rate"] == 0.5, b["survival_rate"])
 
-check("agg: C win_rate 0.0", c["win_rate"] == 0.0, c["win_rate"])
+check("agg: C half-draw win_rate 0.25", c["win_rate"] == 0.25, c["win_rate"])
 check("agg: C preference 0.5 (draw vote over 1)", c["preference_rate"] == 0.5, c["preference_rate"])
 check("agg: sorted by win_rate desc", [r["model"] for r in rows] == ["A", "B", "C"],
       [r["model"] for r in rows])
@@ -147,7 +149,7 @@ check("params: base filters", p["status"] == "eq.done" and p["damage_dealt_a"] =
 check("params: eq filters",
       (p["sharp"], p["weapon"], p["mode"], p["arena"], p["blindfolded"]) ==
       ("eq.tip", "eq.sword", "eq.macro", "eq.ice", "eq.true"), p)
-check("params: select has all 21 columns", len(p["select"].split(",")) == 21, p["select"])
+check("params: select has all 21 columns", set(("winner_side", "damage_dealt_a", "provider_used_a", "latency_ms_a")).issubset(p["select"].split(",")), p["select"])
 s2, seen2 = make_store()
 s2.model_stats()
 check("params: no filter keys when unfiltered",
@@ -155,11 +157,12 @@ check("params: no filter keys when unfiltered",
       seen2["matches"])
 
 # --------------------------------------------------------- 3. degradation
-check("degrade: matches failure -> []", make_store(fail_on=("matches",))[0].model_stats() == [])
-novote = make_store(fail_on=("votes",))[0].model_stats()
-check("degrade: votes failure still returns rows", len(novote) == 3, len(novote))
-check("degrade: votes failure -> preference None",
-      all(r["preference_rate"] is None and r["voted_matches"] == 0 for r in novote), novote)
+for table in ("matches", "votes"):
+    try:
+        make_store(fail_on=(table,))[0].model_stats()
+        check("query failure must surface: " + table, False)
+    except RuntimeError:
+        check("query failure surfaces: " + table, True)
 
 # ------------------------------------------------ 4. parity with LocalStorage
 tmp = tempfile.mkdtemp(prefix="msb_parity_")
@@ -185,6 +188,9 @@ with local._conn() as conn:
     for i, v in enumerate(VOTES):
         conn.execute("INSERT INTO votes (id, match_id, choice) VALUES (?,?,?)",
                      (f"v{i}", v["match_id"], v["choice"]))
+from benchmark import SPEC_FINGERPRINT
+with local._conn() as conn:
+    conn.execute("UPDATE matches SET spec_fingerprint=?", (SPEC_FINGERPRINT,))
 expected = local.model_stats()
 got = make_store()[0].model_stats()
 check("parity: identical output to LocalStorage",

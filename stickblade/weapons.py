@@ -31,23 +31,20 @@ WEAPONS = ["sword", "flail", "bow", "dagger", "spear"]
 # Numbers live in research/balance_report.md — regenerate them with:
 #     python3 tools/weapon_balance.py --n 8 --md-out research/balance_report.md
 # ---------------------------------------------------------------------------
-WEAPON_BALANCE = {
-    "sword":  {"status": "provisional", "side_a_win_rate": 0.58,
-               "ci": [0.39, 0.75], "n": 24},
-    "dagger": {"status": "balanced", "side_a_win_rate": 0.48,
-               "ci": [0.30, 0.67], "n": 24},
-    "spear":  {"status": "balanced", "side_a_win_rate": 0.44,
-               "ci": [0.26, 0.63], "n": 24},
-    "flail":  {"status": "asymmetric", "side_a_win_rate": 0.19,
-               "ci": [0.08, 0.38], "n": 24,
-               "note": "Mirrored bot batch: side B wins ~81% of flail "
-                       "matches regardless of model. Treat flail matches as "
-                       "an asymmetric challenge, not a like-for-like "
-                       "comparison — momentum/spin-up makes side assignment "
-                       "decisive at this tuning."},
-    "bow":    {"status": "provisional", "side_a_win_rate": 0.31,
-               "ci": [0.16, 0.51], "n": 24},
-}
+def _balance_reference():
+    # One authoritative public verdict, bundled into both container builds.
+    import json
+    from pathlib import Path
+    path = Path(__file__).resolve().parent.parent / "research" / "balance_report.json"
+    try:
+        return json.loads(path.read_text())["published_balance"]
+    except (OSError, KeyError, ValueError):
+        # Simulation still works when installed without research assets;
+        # never resurrect hardcoded empirical numbers on a packaging error.
+        return {w: {"status": "unavailable", "note": "Balance reference unavailable"} for w in WEAPONS}
+
+
+WEAPON_BALANCE = _balance_reference()
 
 WEAPON_ZONES = {
     "sword":  ["tip", "edge", "back_edge", "pommel"],

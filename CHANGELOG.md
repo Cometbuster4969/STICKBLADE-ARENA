@@ -12,6 +12,20 @@ cross-version leaderboard comparison, regardless of the API version.
 > [TIMELINE.md](./TIMELINE.md), which is the authoritative narrative of what
 > shipped and why. This file starts at the point the frozen spec landed.
 
+## Working branch — benchmark spec 1.2 (not deployed)
+
+- All-policy fallback exclusion at vote transactions; strict default;
+  fingerprint `b0efa5eaafab`, isolated from previous rating pools.
+- Unknown-provenance labels, per-cell version/evidence joins, explicit-only
+  pooled Elo, shared backend metrics, contact/latency/self-play/uncertainty
+  fixes, neutral loading HTML and explicit metric support/truncation states.
+- Historical balance inference withdrawn; API loads the bundled reference.
+- Build SHA endpoints, container/reference CI gate, storage Protocol and
+  local-only browser guard. Next 16.5.1 dependency tree audits cleanly.
+- Local verification: 324 Python tests including real PostgreSQL; 6 browser
+  tests. See `AUDIT_FOLLOWUP.md` for complete evidence and limitations.
+
+
 ## [Unreleased] — benchmark spec v1.0 (fingerprint `09de66effd02` under prompt v2; `029281ed627a` under prompt v1)
 
 ### Added — next-step priorities 1–5 (2026-09-09, second session)

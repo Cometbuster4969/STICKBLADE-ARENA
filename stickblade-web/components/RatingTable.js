@@ -9,42 +9,14 @@
  * table fits all voted matches in the cell at once and shows where each
  * model plausibly sits.
  *
- * The important UI decision is the tie-letter column. Publishing a sorted
- * list invites readers to read rank order as a result; two models whose
- * intervals overlap are NOT separated by the data, so they share a letter
- * and the note underneath says so explicitly. Overlapping rows are also
- * dimmed identically so the eye doesn't invent a gap that isn't there.
+ * Letters identify connected components of overlapping CIs, not pairwise
+ * equivalence or significance. The UI states this limitation explicitly.
  */
 import { useState } from "react";
 import { EvidenceChip, EvidenceMeta } from "@/components/DataQuality";
 
-/**
- * Group rows into statistical-tie bands (compact letter display).
- *
- * Rows are sorted by rating descending. Walking down the list, a row joins
- * the current band when its CI overlaps anything already in the band;
- * otherwise it starts a new band. This is a greedy transitive closure —
- * cheap, stable, and it errs towards "not separable", which is the honest
- * direction to err.
- */
-export function tieBands(rows) {
-  const sorted = [...rows].sort((a, b) => b.rating - a.rating);
-  const bands = [];
-  let cur = null;
-  for (const r of sorted) {
-    if (cur && r.ci_low <= cur.max_hi) {
-      cur.max_hi = Math.max(cur.max_hi, r.ci_high);
-      cur.rows.push(r);
-    } else {
-      cur = { max_hi: r.ci_high, rows: [r] };
-      bands.push(cur);
-    }
-  }
-  return bands.map((b, i) => ({
-    letter: String.fromCharCode(97 + i),          // a, b, c, ...
-    rows: b.rows,
-  }));
-}
+export { tieBands } from "@/lib/rating-bands.mjs";
+import { tieBands } from "@/lib/rating-bands.mjs";
 
 function CIBar({ row, min, max }) {
   const span = Math.max(1, max - min);
@@ -174,8 +146,8 @@ export default function RatingTable({ rows, comparisons, bootstraps }) {
         Fitted by maximum likelihood over {comparisons ?? "—"} comparison
         {comparisons === 1 ? "" : "s"}
         {bootstraps ? ` · ${bootstraps} bootstrap resamples` : ""}.
-        Intervals overlap → the data cannot separate those models, so they
-        share a letter; read them as tied, not ranked.
+        Letters group connected overlapping confidence intervals. A shared
+        letter is not proof of equality or a pairwise significance test.
         <b style={{ color: "var(--gold, #d4b962)" }}> ?</b> = provisional ·
         <b> ⚠ island</b> = too few connecting comparisons to compare against
         the rest of the field.
