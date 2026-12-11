@@ -19,11 +19,17 @@ The polished, Vercel-ready frontend for the Stickblade Arena backend
 cd ../stickblade && uvicorn server:app --port 8000
 
 # 2. start the frontend
-npm install
+npm ci
 npm run dev          # http://localhost:3000
 ```
 
-`NEXT_PUBLIC_API_BASE` defaults to `http://localhost:8000`.
+`NEXT_PUBLIC_API_BASE` defaults to empty: the browser uses same-origin `/api/*`.
+The Next server proxies to `BACKEND_ORIGIN` (dev default: `http://127.0.0.1:8000`).
+Node 22.14+ or Node 24 LTS is required (Next 16). Run `npm test`, `npm run check:player`, and
+`npm run build`. For browser regression, install the Python backend and run
+`npx playwright install chromium`, build with `BACKEND_ORIGIN=http://127.0.0.1:8000`,
+then `npm run test:e2e`. Tests launch disposable backend/frontend servers; no
+provider keys are used. Do not have other processes occupying ports 8000/3000.
 
 ## Deploy to Vercel (free)
 
@@ -40,3 +46,16 @@ npm run dev          # http://localhost:3000
   the player, copy it again (single source of truth is the backend repo).
 - The canvas player is plain vanilla JS wrapped in a React component
   (`components/ReplayPlayer.js`) — no rendering libraries needed.
+
+
+### Local-only production browser regression
+
+```bash
+BACKEND_ORIGIN=http://127.0.0.1:8000 npm run build
+PYTHON=../.venv/bin/python npm run test:e2e
+```
+
+The Playwright configuration refuses builds pointing API rewrites at a public
+backend. It starts disposable local frontend/backend servers itself; ports
+3000/8000 must be free. Current evidence is in `../AUDIT_FOLLOWUP.md`, not a
+claim that production is running the branch.

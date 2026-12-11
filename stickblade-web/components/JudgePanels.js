@@ -42,45 +42,6 @@ export function PredictPanel({ prediction, onPredict, streak }) {
   );
 }
 
-export function VotePanel({ onVote, predictionLocked, integrityNote }) {
-  return (
-    <div className="panel" style={{ padding: 18, borderColor: "var(--gold)",
-                                    borderStyle: "solid" }}>
-      <div style={{ fontSize: 11, letterSpacing: 2, fontWeight: 700,
-                    color: "var(--gold)", textTransform: "uppercase",
-                    textAlign: "center", marginBottom: 10 }}>
-        🔒 Blind vote · models hidden until you answer
-      </div>
-      <div className="vote-q">Who made the better decisions?</div>
-      <p className="vote-sub" style={{ marginTop: 8 }}>
-        Not who won — who <b style={{ color: "var(--text)" }}>fought smarter</b>.
-        A fighter can lose on physics and still out-think the other one.
-        {predictionLocked && " Your prediction above is locked in; this vote is a separate question."}
-      </p>
-      {integrityNote && (
-        <p className="vote-sub" style={{ marginTop: 8, color: "var(--gold)" }}>
-          {integrityNote}
-        </p>
-      )}
-      <div className="vote-row" style={{ marginTop: 14 }}>
-        <button className="vote-a" onClick={() => onVote("a")}>
-          Fighter A played better
-        </button>
-        <button className="vote-draw" onClick={() => onVote("draw")}>
-          Too close to call
-        </button>
-        <button className="vote-b" onClick={() => onVote("b")}>
-          Fighter B played better
-        </button>
-      </div>
-      <p className="vote-sub" style={{ marginTop: 12, fontSize: 12 }}>
-        Voting unlocks model names, Elo change and the decisive event.
-        Ties count: they are recorded as draws, not discarded.
-      </p>
-    </div>
-  );
-}
-
 export function RevealPanel({ result, replay, voteChoice, prediction,
                               predictionCorrect, streak, matchId }) {
   if (!result) return null;

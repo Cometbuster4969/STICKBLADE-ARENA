@@ -1,4 +1,4 @@
-"""STICKBLADE BENCHMARK SPECIFICATION v1.0 — the authoritative ruleset.
+"""STICKBLADE BENCHMARK SPECIFICATION v1.1 — the authoritative ruleset.
 
 Why this file exists
 --------------------
@@ -47,7 +47,7 @@ import json
 import config as C
 
 # ---------------------------------------------------------------- versions
-BENCHMARK_VERSION = "1.0"
+BENCHMARK_VERSION = "1.2"
 PHYSICS_VERSION = "1.0"
 
 # Match durations (action-plan §17): a sprint exists so a first-time user
@@ -62,11 +62,11 @@ LEGACY_MAX_TURNS = C.MAX_TURNS          # 24 — kept so we can assert no drift
 # Fallback policies (action-plan §18).
 #   strict      — any provider failure makes the match ranking-ineligible
 #                 (used for controlled research runs)
-#   operational — fallback continues the match, is recorded, still ranked
-#                 (default: keeps the public arena alive under throttling)
+#   operational — fallback continues for viewing, but NEVER updates ratings
+#   strict is the default; every policy excludes fallback from rankings.
 #   demo        — scripted/demo matches, never ranked (tutorial, smoke tests)
 FALLBACK_POLICIES = ("strict", "operational", "demo")
-DEFAULT_FALLBACK_POLICY = "operational"
+DEFAULT_FALLBACK_POLICY = "strict"
 
 # Vote axes (action-plan §6). Only `tactical` feeds the benchmark
 # preference score; the rest are collected separately so we can measure
@@ -205,7 +205,7 @@ def match_rules_spec() -> dict:
         ],
         "fallback_policies": {
             "strict": "any fallback turn ⇒ match is ranking-ineligible",
-            "operational": "fallback continues, is recorded, stays eligible",
+            "operational": "fallback continues for viewing; any fallback excludes ranking",
             "demo": "scripted/demo match, never ranked",
         },
         "random_seed": (
@@ -260,13 +260,13 @@ def rating_spec() -> dict:
         "draw_value": 0.5,
         "self_play_delta": 0.0,
         # Ratings are segmented so we never average across different
-        # questions. Six-key cell, see storage.elo PK.
-        "cell_key": ["model", "sharp", "weapon", "mode", "arena", "blindfolded"],
+        # questions. Fingerprint partitions are a required seventh key.
+        "cell_key": ["model", "sharp", "weapon", "mode", "arena", "blindfolded", "spec_fingerprint"],
         "uncertainty": "Wilson score 95% interval on win-rate (draws = 0.5)",
         "min_matches_ranked": 5,
         "provisional_below": 10,
         "exclusions": [
-            "matches with fallback under the strict policy",
+            "matches with fallback under any policy",
             "demo-policy matches",
             "self-play (mirror) matches — recorded as draws, 0 delta",
             "error/timeout matches",
@@ -280,7 +280,7 @@ def rating_spec() -> dict:
 
 def voting_spec() -> dict:
     return {
-        "blind": "model identities hidden until the vote is cast",
+        "blind": "public identities, prose and telemetry hidden until the first final vote globally; authorized admin research access is separate",
         "colour_assignment": (
             "green/blue ↔ model mapping is randomised per match (flip bit) "
             "and stored, so colour cannot leak identity"
@@ -388,7 +388,7 @@ def ranking_eligible(prov: dict) -> bool:
     """Decide whether a provenance record may enter the ranked leaderboard."""
     if prov.get("fallback_policy") == "demo":
         return False
-    if prov.get("fallback_policy") == "strict" and prov.get("fallback_used"):
+    if prov.get("fallback_used"):
         return False
     return True
 
@@ -399,16 +399,20 @@ def verify_replay(replay: dict) -> dict:
 
     Checks, in order:
       provenance present and version-pinned
-      seed present (reproducibility claim)
+      compatible version triple AND fingerprint
+      integer seed present (necessary, not sufficient for reconstruction)
       action log complete (one entry per played turn)
       frames present and non-empty
       HP monotonically non-increasing across frames
       terminal frame consistent with the recorded result
 
-    Returns a report dict; `ok` is true only when every check passes.
+    Returns a STRUCTURAL report; `ok` does not attest deterministic replay.
+    Physics re-simulation is a separate offline operation (replay_verifier).
     Never raises on malformed input — a broken replay should produce a
     failed report, not a 500.
     """
+    from brains import PROMPT_VERSION
+    import math
     checks: dict[str, bool] = {}
     notes: list[str] = []
     try:
@@ -420,12 +424,19 @@ def verify_replay(replay: dict) -> dict:
 
         checks["has_meta"] = bool(meta)
         checks["provenance_present"] = bool(prov)
-        checks["version_pinned"] = bool(
-            prov.get("benchmark_version") and prov.get("physics_version")
-            and prov.get("prompt_version"))
-        checks["seed_present"] = prov.get("seed") is not None
-        checks["action_log_complete"] = (len(action_log) >= max(0, turns - 1)
-                                         and turns > 0) or (turns == 0)
+        checks["version_pinned"] = (
+            prov.get("benchmark_version") == BENCHMARK_VERSION
+            and prov.get("physics_version") == PHYSICS_VERSION
+            and str(prov.get("prompt_version")) == str(PROMPT_VERSION)
+            and prov.get("spec_fingerprint") == SPEC_FINGERPRINT)
+        checks["seed_present"] = isinstance(prov.get("seed"), int) and not isinstance(prov.get("seed"), bool)
+        checks["action_log_complete"] = (
+            isinstance(action_log, list) and turns >= 0 and len(action_log) == turns
+            and all(isinstance(e, dict) and e.get("turn") == i
+                    and all(isinstance(e.get(side), dict) and
+                            (e[side].get("action") or isinstance(e[side].get("joints"), dict))
+                            for side in ("a", "b"))
+                    for i, e in enumerate(action_log, 1)))
         checks["frames_present"] = len(frames) > 0
 
         # HP monotonicity: frame rows start [hp_a, hp_b, turn, over].
@@ -435,6 +446,9 @@ def verify_replay(replay: dict) -> dict:
             try:
                 a, b = float(row[0]), float(row[1])
             except (TypeError, ValueError, IndexError):
+                hp_ok = False
+                break
+            if not all(math.isfinite(v) and 0 <= v <= C.START_HP for v in (a,b)):
                 hp_ok = False
                 break
             if prev is not None and (a > prev[0] + 1e-6 or b > prev[1] + 1e-6):
@@ -453,7 +467,7 @@ def verify_replay(replay: dict) -> dict:
         checks["result_consistent"] = terminal_ok
 
         if not checks["version_pinned"]:
-            notes.append("replay predates version pinning (spec v1.0)")
+            notes.append("missing or incompatible benchmark/physics/prompt/fingerprint; not verified by this runtime")
         if not checks["seed_present"]:
             notes.append("no seed: match is not reproducible from stored state")
         if not checks["action_log_complete"]:
@@ -461,10 +475,12 @@ def verify_replay(replay: dict) -> dict:
                          f"{turns} turns")
         ok = all(checks.values())
         if ok:
-            notes.append("physics version: verified")
-            notes.append("result: reproducible from stored action log + seed")
+            notes.append("structural checks passed; no physics re-simulation performed")
+        notes.append("Use tools/verify_replay.py for deterministic re-simulation; legacy logs without thinking_steps are insufficient.")
         return {
             "ok": ok,
+            "verification_level": "structural",
+            "deterministic_verified": False,
             "checks": checks,
             "notes": notes,
             "fingerprint": prov.get("spec_fingerprint") or "",

@@ -116,7 +116,10 @@ t1 = log["turns"][0]
 names = [k for k in t1 if k not in ("turn", "hits", "decision")]
 print("per-turn entries for both fighters:", names)
 sample = t1[names[0]]
-print("model output schema ok:", sorted(sample.keys()) == ["action", "footwork", "thought"])
+schema_ok = {"action", "footwork", "thought"}.issubset(sample) and all(
+    k in ("action", "footwork", "thought") or k.startswith("_") for k in sample)
+print("model output schema ok:", schema_ok)
+assert schema_ok, sample
 dec = t1.get("decision") or {}
 print("decision context sides:", sorted(dec.keys()),
       "| keys per side:", sorted(dec.get("a", {}).keys()))

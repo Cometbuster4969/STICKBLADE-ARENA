@@ -125,7 +125,7 @@ def test_unflip_swaps_sided_columns_and_winner_only_when_flipped():
 def test_fallback_and_eligibility_status_helpers():
     assert RCB._fallback_status(0, 0, "strict") == "none"
     assert RCB._fallback_status(1, 0, "strict") == "excluded"
-    assert RCB._fallback_status(0, 2, "operational") == "used"
+    assert RCB._fallback_status(0, 2, "operational") == "excluded"
     assert RCB._eligibility_status(True, "done") == "ranking_eligible"
     assert RCB._eligibility_status(False, "done") == "excluded"
     assert RCB._eligibility_status(True, "error") == "failed"
@@ -249,7 +249,7 @@ def test_local_run_writes_plan_results_csv_and_audit(tmp_path):
         assert r["model_used_a"] in ("bot:pro", "mock:duelist")
         assert r["evidence"] == "scripted_baseline"
         assert r["eligibility_status"] in ("ranking_eligible", "excluded")
-        assert r["benchmark_version"] == "1.0"
+        assert r["benchmark_version"] == "1.2"
         assert r["prompt_version"] == 2
         assert r["spec_fingerprint"]
         assert r["seed"] is not None

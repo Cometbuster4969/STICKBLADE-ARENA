@@ -1,4 +1,4 @@
-# Stickblade Arena — Benchmark Specification v1.0
+# Stickblade Arena — Benchmark Specification v1.2
 
 > This is the prose version of the frozen spec. The machine-readable
 > authority is [`stickblade/benchmark.py`](../stickblade/benchmark.py), which
@@ -8,11 +8,11 @@
 
 | | |
 |---|---|
-| **Benchmark version** | `1.0` |
+| **Benchmark version** | `1.2` |
 | **Physics version** | `1.0` |
-| **Engine** | `pymunk` **7.3.0**, pinned exactly in `stickblade/requirements.txt` — `engine_version` is hashed into the fingerprint, so a floating bound would let a `pip install` rewrite the frozen spec |
+| **Engine** | `pymunk` **7.3.1**, pinned exactly in `stickblade/requirements.txt` — `engine_version` is hashed into the fingerprint, so a floating bound would let a `pip install` rewrite the frozen spec |
 | **Prompt version** | `2` (v1 → v2 on 2026-09-08, additive/soft cutover — AGENTS.md §10.5) |
-| **Spec fingerprint** | `09de66effd02` — rows with `prompt_version = 1` carry `029281ed627a`; the fingerprint hashes the prompt version, so the two are the same physics + rules under two prompts. It also hashes `pymunk`'s version: `09de66effd02` is the value **pymunk 7.3.0** produces (7.3.1 → `0330fdac94ab`), which is why the engine is pinned. |
+| **Spec fingerprint** | `b0efa5eaafab` — prompt v2 + pinned Pymunk 7.3.1; legacy `09de66effd02` / `029281ed627a` are separate, not comparable rating pools |
 | **Data licence** | CC-BY-SA-4.0 |
 | **Code licence** | Apache-2.0 |
 
@@ -138,8 +138,8 @@ pommel, and the leaderboard keeps those rows apart.
 
 | Policy | Meaning |
 |---|---|
-| `strict` | any fallback turn makes the match **ranking-ineligible** (controlled research runs) |
-| `operational` *(default)* | fallback continues, is recorded, match stays eligible |
+| `strict` *(default)* | any fallback turn makes the match **ranking-ineligible** (controlled research runs) |
+| `operational` | fallback continues for viewing; any fallback excludes ranking |
 | `demo` | scripted/demo match, **never ranked** |
 
 ---
@@ -233,7 +233,7 @@ hold in practice:
   the fighters are when the turn starts.
 
 LLM decisions are **not** reproducible from a seed. Reproducibility is
-achieved by replaying the recorded action log, not by re-calling models.
+tested offline for new logs by replaying stored actions **and thinking-phase physics steps**, not by re-calling models. `/api/integrity` performs structural checks only. Use `python tools/verify_replay.py full-replay.json` for actual frame/event reconstruction; legacy logs without timing cannot substantiate that claim.
 
 ---
 
@@ -245,10 +245,10 @@ achieved by replaying the recorded action log, not by re-calling models.
   benchmark versions.** Consumers must segment by the version triple.
 - Sample sizes are small. Rows carry confidence intervals and a provisional
   flag for exactly this reason.
-- Configuration is not neutral in every cell: on a mirrored bot batch the
-  **flail** is measurably asymmetric (see
-  [research/balance_report.md](../research/balance_report.md)) and is labelled
-  as such in `/api/weapons`.
+- Configuration neutrality is unproven. Historical causal balance
+  assertions are withdrawn; `/api/weapons` loads the published verdict
+  from `research/balance_report.json`. Do not infer current-spec balance
+  from the archived bot sweep.
 
 ---
 

@@ -78,7 +78,7 @@ OBJECTIVE_PATH = HERE / f"lb_objective_snapshot_{SNAP_DATE}.json"
 FROZEN_PACK_CSV = HERE / "frozen_pack_v1_results.csv"
 
 
-def load_leaderboards():
+def load_leaderboards(include_frozen=False):
     """Return (perceived_df, objective_df, export_df).
 
     perceived_df — one row per (model, weapon, mode, arena, blindfolded)
@@ -98,7 +98,9 @@ def load_leaderboards():
     # Splice in frozen-pack results if the CSV exists. The CSV schema is
     # a strict subset of /api/export's match schema — just the fields we
     # need for the correlation study. Missing fields default to NaN.
-    if FROZEN_PACK_CSV.exists():
+    if include_frozen:
+        if not FROZEN_PACK_CSV.exists():
+            raise FileNotFoundError("Missing frozen-pack input; post-pack claims cannot be reproduced: " + str(FROZEN_PACK_CSV))
         pack = pd.read_csv(FROZEN_PACK_CSV)
         pack = pack[pack["status"] == "done"].copy()
         # Rename/coerce so pack rows can be concat'd with export rows
@@ -116,7 +118,7 @@ def load_leaderboards():
         print(f"[frozen-pack] Loaded {len(pack)} pack matches; "
               f"export DataFrame grew {n_before} -> {len(export)}")
     else:
-        print(f"[frozen-pack] No {FROZEN_PACK_CSV.name} — study runs on "
+        print(f"[frozen-pack] Original-only analysis selected — study runs on "
               f"organic 2026-08-04 snapshot only (expect underpowered result)")
 
     return perceived, objective, export
@@ -334,6 +336,10 @@ def population_slices(shared: pd.DataFrame):
 
 
 def main():
+    import argparse
+    parser=argparse.ArgumentParser(description="Historical correlation analysis; no prospective validity claim")
+    parser.add_argument("--include-frozen",action="store_true",help="require frozen_pack_v1_results.csv; fail if absent")
+    args=parser.parse_args()
     if not (EXPORT_PATH.exists() and PERCEIVED_PATH.exists()
             and OBJECTIVE_PATH.exists()):
         print(f"Missing snapshot files in {HERE}. Expected:")
@@ -341,7 +347,7 @@ def main():
             print(f"  {p.name}  {'OK' if p.exists() else 'MISSING'}")
         sys.exit(1)
 
-    perceived, objective, export = load_leaderboards()
+    perceived, objective, export = load_leaderboards(include_frozen=args.include_frozen)
 
     print("=" * 72)
     print(f"STICKBLADE cross-benchmark correlation study — snapshot {SNAP_DATE}")
@@ -419,8 +425,8 @@ def main():
     print("\n" + "=" * 72)
     print("Interpretation guide (per METHODOLOGY.md § 4):")
     print("  |ρ| ≥ 0.85 → leaderboards mostly redundant, consider collapsing")
-    print("  0.5 ≤ |ρ| < 0.85 → both signals valid, gap is meaningful")
-    print("  |ρ| < 0.5 with p > 0.05 → underpowered; publish CI, run more matches")
+    print("  Correlations are descriptive; effect size alone does not establish validity.")
+    print("  Non-significance with a wide CI does not establish zero correlation.")
     print("  Negative ρ → humans and objective disagree systematically; the")
     print("               gap IS the headline finding (if statistically valid)")
     print("=" * 72)

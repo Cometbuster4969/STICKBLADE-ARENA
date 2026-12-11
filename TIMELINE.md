@@ -12,10 +12,11 @@
 > Never delete deprioritized items — keep them as ledger entries so future
 > sessions don't re-propose them.
 
-**Last updated:** 2026-09-09 · issue #8 UX fix (prediction panel now hides after simulation end) + §5 ratings + §20 capacity measured (see shipping timeline). Prior entry 2026-09-08 · tip `a94062f` (PR #3, tag `v1.4.0`) · Benchmark spec v1.0 frozen + provenance everywhere + tooling + /trust,/status,/dashboard + 117-test suite (see shipping timeline). Earlier 2026-08-04: cross-benchmark correlation study shipped (null / underpowered finding — kills fabricated ρ ≈ 0.71 claim; grade unchanged). Earlier 2026-07-30: Apache-2.0 license swap + CITATION.cff + NOTICE + 3 Tier-B items + AGPL kill; and METHODOLOGY.md seed + SuperAnnotate/Databricks audit + 3 Tier-B items.
-**Live grades (per AGENTS.md §0.5 anchors, self-assessed 2026-09-08, re-derive independently):** Codebase 8.8 (was 8.4) · Security 8.7 · Research 8.6 (was 8.2)
+**Last updated:** 2026-10-31 · main integration on `arena/e0f85532-stickblade-arena`; see `MERGE_READINESS.md`. Changes committed locally; no push or deployment.
 
-**Live vote-through rate (measured 2026-07-XX):**
+**Historical self-assessed grades (2026-09-08; not current independent validation):** Codebase 8.8 (was 8.4) · Security 8.7 · Research 8.6 (was 8.2)
+
+**Historical vote-through rate (recorded 2026-07-XX; not a current measurement):**
 - Lifetime: **23.9%** (106/443)
 - Trailing 7-day: **35.5%** (11/31)
 - ~1.5x improvement over pre-reveal-as-reward baseline (Jul 18: 22.6% / 34.2%).
@@ -37,10 +38,20 @@
 
 ## Current state at a glance
 
+**Local main integration (not deployed):** Integrated main `b19db568` on top
+of remediation checkpoint `b208dfa`, preserving the runtime/worker/prompt
+module split, upstream balance deduplication and both frontend unit-test
+tiers. Retained the explicit spec 1.2 / Pymunk 7.3.1 cutover and separate
+historical ratings. Fresh checks: 371 Python tests with real PostgreSQL,
+11 frontend unit tests, 6 production browser tests, production build,
+CI smoke scripts and dependency/security gates passed. Docker and the
+remote CI matrix still require verification. See `MERGE_READINESS.md`.
+The introductory site remains deliberately deferred.
+
 **Product:** Physics-based LLM benchmark. Two language models sword-fight
 in a 2D pymunk arena. Humans vote blind on who fought smarter. Per-model
-Elo tracks it across 6 eval axes: model × sharp zone × weapon × control
-mode × arena × blindfolded variant.
+Spec 1.2 Elo isolates 7 keys: model × sharp zone × weapon × control
+mode × arena × blindfolded variant × spec fingerprint.
 
 **External validation earned:**
 - 🏆 Featured on the [official Pymunk showcase](https://www.pymunk.org/en/latest/showcase.html#stickblade-arena) (Non-Games)
@@ -58,12 +69,12 @@ mode × arena × blindfolded variant.
 - This is the pre-reveal-as-reward number. Compare against post-Tier-S
   window rates to judge whether legibility fixes moved the needle.
 
-**Stack:**
-- Backend: Python 3.13 + FastAPI + pymunk 6.x on Hugging Face Spaces (Docker)
-- Frontend: Next.js 15 + React 19 on Vercel
-- Storage: Supabase (Postgres + storage bucket) with atomic `apply_elo_vote()` RPC; SQLite fallback for local dev
+**Stack (current branch; production upgrade not deployed):**
+- Backend: Python + FastAPI + pinned Pymunk 7.3.1; Docker targets Hugging Face Spaces
+- Frontend: Next.js 16.5.1 + React 19.2.9; supported Node 22/24 LTS
+- Storage: Supabase (Postgres + storage bucket) with atomic `record_match_vote()` RPC; SQLite fallback for local dev. Apply the full schema migration before upgrading production.
 - Models: 29 free-tier across OpenRouter (21) + Groq (8), BYOK supported
-- CI: 8 parallel GitHub Actions jobs, ~1 min wall time
+- CI: 10 configured jobs, including required PostgreSQL, browser, audit, historical-input and container/reference-parity gates; remote execution unverified.
 
 ---
 
@@ -171,6 +182,108 @@ curl -s https://raw.githubusercontent.com/Cometbuster4969/STICKBLADE-ARENA/main/
 
 Reverse chronological. Every ship gets: date · commit(s) · one-line summary.
 Long commits get a "Why it mattered" note.
+
+### Supplied defect-audit follow-up (Oct 31, 2026; local branch)
+
+- **Disposition:** checked all 22 supplied findings against the working tree,
+  not the pasted December deployment snapshot. Atomic voting, Supabase
+  metrics and fail-closed provenance were already fixed; new reproducible
+  defects were corrected. Full status/evidence: `AUDIT_FOLLOWUP.md`.
+- **Protocol:** spec **1.2**, fingerprint **`b0efa5eaafab`**. Strict default;
+  every policy excludes fallback from Elo/preference fits, including a
+  transaction-level guard against falsely eligible imported rows. Preserve
+  spec 1.1 / `ba825807a28c` and all older rating pools unchanged and separate.
+- **Evidence/statistics:** missing actual identity is `unidentified`, not
+  scripted; null versions stay null; no implicit Elo pooling. Shared backend
+  metrics use engine outcomes, explicit contacts/decision, distinct fights,
+  separately counted side/latency samples, half-draw scores and preference
+  uncertainty. Quality annotations use their exact filtered populations.
+- **Balance:** withdrew the historical flail causal claim rather than copy
+  unverified replacement numbers. API verdicts come from the bundled JSON
+  reference. Actual production redeployment and the supplied 15-fight
+  denominator were not verified.
+- **UI:** default explicit sword/tip/macro/normal/non-blindfolded cell; neutral
+  loading HTML, not a false empty result. Actual table rows still load on
+  the client. Six browser tests include SSR copy and the >1 contacts fixture.
+- **Integrity/operations:** paged analytical reads and bounded vote URLs;
+  repeated-page failures surface. Export limits disclose truncation and the
+  release tool refuses known-partial input. Added storage Protocol,
+  unsupported/unavailable metrics states, build SHA endpoints and blocking
+  container/reference-parity CI job. Unset budget values publish null.
+- **Verified locally:** **324 pytest passed**, exit 0, with **real PostgreSQL
+  18.6**; **6** production Chromium tests; **5** JS tests; **538** player draw
+  calls; **Next 16.5.1 / React 19.2.9** build; npm **0** advisories; runtime
+  Python **38 dependencies / 0** advisories; configured Bandit **0** medium/
+  high findings; compile/YAML/diff checks pass. Coverage **69%** configured /
+  **73.1%** runtime-only, shared metrics **97%**, Supabase adapter **83%**.
+- **Not established:** live deployment parity, Docker/remote CI execution,
+  hosted Supabase + Storage, recovered historical tokens, provider calibration,
+  independent human agreement or a 9+ grade. A sample-count floor does not
+  validate model conclusions; the API now states that explicitly.
+
+### Earlier audit remediation snapshot (spec 1.1; superseded by follow-up)
+
+- **2026-11-01** · branch working tree, not deployed · remediated the audit's
+  source-level defects and corrected unsupported research claims. Baseline
+  `PROJECT_REVIEW.md` remains historical; `REMEDIATION_REPORT.md` is the new
+  evidence ledger. No automatic 9+/10 re-grade is asserted.
+- **Blindness/security:** centralized pre-reveal allowlists; withhold generated
+  prose and telemetry; public exports/aggregates exclude unrevealed blind
+  rows. One final vote reveals globally. Full admin research access is
+  explicit. Diagnostics and blind flip pinning require admin; proxy headers
+  require trusted peers and a configured header; XFF walks the trusted chain.
+  Removed the replay result HTML sink and the nonfunctional iframe offer.
+- **Data integrity:** SQLite vote/claim/Elo/flag are one BEGIN IMMEDIATE
+  transaction. PostgreSQL RPC claims/locks a match and updates votes/Elo in
+  one transaction, with canonical rating-row locking, no unsafe fallback and
+  restricted execution. Migration is transactional/idempotent. All vote axes,
+  expert tier, tokens, completeness and durable metrics are supported on both
+  backends. Provenance is durable before a match becomes voteable.
+- **Intentional spec cutover:** benchmark **1.1**, physics **1.0**, prompt **2**,
+  Pymunk **7.3.1**, fingerprint **`ba825807a28c`**. The rating key includes the
+  fingerprint. Old mixed Elo survives as `legacy-unversioned`, not current.
+  Exports never overwrite historical prompt versions.
+- **Replay/accounting/UI:** recorded thinking-phase steps enable offline
+  frame/event reconstruction. The API badge says structural checks, not
+  deterministic verification. Decision usage is delta-based across retries
+  and buddies; missing/late usage is marked incomplete. Correct CI overlap
+  graph components, stale-request guards, live hit-side mapping and full
+  vote metadata on shared replay pages. Tournament admission reserves 3/7
+  match slots and caps its queue. Both Dockerfiles include the player asset.
+- **Dependency/research gates:** Next 16.4.3 / React 19.2.9, Node 22/24 LTS
+  policy, hashed runtime and research locks, blocking dependency audits,
+  PostgreSQL/browser/original-analysis CI jobs. Missing frozen-pack input
+  now fails when explicitly requested; historical post-pack findings are
+  withdrawn as current evidence, not fabricated or silently substituted.
+- **Verified locally:** **292 pytest passed**, including real PostgreSQL 18.6
+  duplicate/reversed-pair races, rollback and migrations; **4** production
+  Chromium browser tests; **5** JS interval tests; player smoke (**538** draw
+  calls); Next build; **0** npm audit findings; **0** advisories across **44**
+  pinned Python dependencies; Bandit medium/high gate **0**. Coverage **68%**
+  configured / **72.1%** runtime-only; Supabase adapter **74%**, privacy **100%**.
+  Original 467-row analysis and offline reconstruction CLI both run.
+- **Still unproven:** deployed Supabase/PostgREST + Storage HTTP, Docker/CI
+  matrix executions and real-provider/human validation. Research remains
+  unvalidated; see `research/VALIDATION_STATUS.md`. Queues/quotas remain
+  single-process/in-memory and provider cost counters are not an invoice.
+
+### Independent repository review (Oct 31, 2026)
+
+- **2026-10-31** · reviewed tree `9ef866722e42566ad7c51761071f6b12ea6f3e38` ·
+  Added `PROJECT_REVIEW.md`: inventory/inspection scope for all 188 tracked
+  files, independent weighted rating **6.7/10**, line-cited findings and
+  verification results. No application fixes or production changes shipped.
+- **Verification:** 252 pytest cases pass; frontend build and player smoke
+  pass; all six standalone backend scripts exit 0 (one prints a failed schema
+  check without failing its exit code). The separate CI fingerprint assertion
+  fails on a fresh pymunk 7.3.1 install. npm audit reports five affected packages.
+- **Reality check:** local reproductions demonstrate nested pre-vote identity
+  leaks, duplicate Supabase Elo updates under simulated concurrent vote-insert
+  conflicts, false-positive replay verification, cumulative usage overcounting,
+  and incorrect UI tie grouping. See the report for scope limits and next
+  correctness gates; no real-provider or live database validation was claimed.
+  These findings are not resolved by the existing green tests or historical
+  self-assessed grades above.
 
 ### Issue #8: prediction dialog hides after simulation end (Sep 9, 2026)
 

@@ -101,3 +101,9 @@ temp/
 # research/ itself is tracked (published datasets + reports); only the
 # bulk export output of tools/export_dataset.py stays local.
 /research/exports/
+
+# Browser regression artifacts
+/stickblade-web/test-results/
+/stickblade-web/playwright-report/
+
+/.research-venv/

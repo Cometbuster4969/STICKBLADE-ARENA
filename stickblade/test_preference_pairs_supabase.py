@@ -79,6 +79,8 @@ def make_store(matches=MATCHES, votes=VOTES, fail_on=(), no_tier_col=False):
         if (table == "votes" and no_tier_col
                 and "voter_tier" in (params or {}).get("select", "")):
             raise RuntimeError("column voter_tier does not exist")
+        if int((params or {}).get("offset", 0)):
+            return []
         seen.setdefault(table, []).append(params)
         if table == "matches":
             return [dict(r) for r in matches]
@@ -115,12 +117,12 @@ s.preference_pairs(sharp="tip", weapon="sword", mode="joint", arena="ice",
 p = seen["matches"][0]
 check("unit: base filters + order",
       p["status"] == "eq.done" and p["voted"] == "eq.true"
-      and p["order"] == "created.asc", p)
+      and p["order"] == "created.asc,id.asc", p)
 check("unit: eq filters",
       (p["sharp"], p["weapon"], p["mode"], p["arena"], p["blindfolded"]) ==
       ("eq.tip", "eq.sword", "eq.joint", "eq.ice", "eq.false"), p)
-check("unit: no tier column selected when unfiltered",
-      "voter_tier" not in seen["votes"][0]["select"], seen["votes"][0])
+check("unit: tier column preserved for audited preference fits",
+      "voter_tier" in seen["votes"][0]["select"], seen["votes"][0])
 
 # ------------------------------------------------------------------- 2. tier
 TIER_VOTES = [
@@ -139,16 +141,21 @@ check("tier: casual keeps casual + missing",
 check("tier: unfiltered keeps all",
       len(make_store(votes=TIER_VOTES)[0].preference_pairs()) == 3)
 sc, _ = make_store(votes=TIER_VOTES, no_tier_col=True)
-check("tier: casual falls back without column (all 3 rows)",
-      len(sc.preference_pairs(tier="casual")) == 3)
-check("tier: expert without column is honestly empty",
-      sc.preference_pairs(tier="expert") == [])
+for tier in ("casual", "expert"):
+    try:
+        sc.preference_pairs(tier=tier)
+        check("tier: missing migration fails closed", False)
+    except RuntimeError:
+        check("tier: missing migration fails closed", True)
 
 # ------------------------------------------------------------- 3. degrade
 check("degrade: matches failure -> []",
       make_store(fail_on=("matches",))[0].preference_pairs() == [])
-check("degrade: votes failure -> []",
-      make_store(fail_on=("votes",))[0].preference_pairs() == [])
+try:
+    make_store(fail_on=("votes",))[0].preference_pairs()
+    check("degrade: vote query failure surfaces",False)
+except RuntimeError:
+    check("degrade: vote query failure surfaces",True)
 check("degrade: no matches -> [] (no votes query)",
       make_store(matches=[])[0].preference_pairs() == [])
 
@@ -172,6 +179,9 @@ with local._conn() as conn:
         conn.execute("INSERT INTO votes (id, match_id, choice, created)"
                      " VALUES (?,?,?,?)",
                      (f"v{i}", v["match_id"], v["choice"], v["created"]))
+from benchmark import SPEC_FINGERPRINT
+with local._conn() as conn:
+    conn.execute("UPDATE matches SET spec_fingerprint=?", (SPEC_FINGERPRINT,))
 exp_pairs = sorted(preference_pairs_from_votes(local.preference_pairs()))
 got_pairs = sorted(preference_pairs_from_votes(make_store()[0].preference_pairs()))
 check("parity: identical BT pairs to LocalStorage", got_pairs == exp_pairs,

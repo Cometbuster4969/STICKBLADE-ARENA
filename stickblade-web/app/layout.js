@@ -176,7 +176,7 @@ export default function RootLayout({ children }) {
             the active route and poll live endpoints — the static header and
             footer that used to sit here could do neither. */}
         <main>{children}</main>
-        <Analytics />
+        {process.env.VERCEL && <Analytics />}
       </body>
     </html>
   );

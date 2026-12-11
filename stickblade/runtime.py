@@ -20,6 +20,9 @@ import threading
 import time
 
 from storage import LocalStorage
+from storage_contract import StorageContract
+
+store: StorageContract
 
 
 def _safe_err(e) -> str:
@@ -52,7 +55,6 @@ def _safe_err(e) -> str:
     if "timeout" in s.lower() or "timed out" in s.lower():
         return "model timed out"
     return s or "internal error"
-
 
 
 OBS = {
@@ -90,6 +92,7 @@ def _obs_latency(samples):
         OBS["turn_latency_ms"].extend(float(x) for x in samples)
         if len(OBS["turn_latency_ms"]) > _OBS_RING_MAX:
             OBS["turn_latency_ms"] = OBS["turn_latency_ms"][-_OBS_RING_MAX:]
+
 
 if os.environ.get("SUPABASE_URL") and os.environ.get("SUPABASE_KEY"):
     from storage_supabase import SupabaseStorage
@@ -230,7 +233,7 @@ def _live_publish_turn(mid, log_entry, f1, f2, flip):
     for e in log_entry.get("hits", []):
         # e = {"attacker": fighter_id (1|2), "zone", "part", "damage", "sharp"}
         # Translate attacker fighter-id to canvas side.
-        attacker_side = "a" if e.get("attacker") == 1 else "b"
+        attacker_side = "a" if e.get("attacker") in (1, f1.name) else "b"
         hits.append({
             "by":     attacker_side,
             "zone":   e.get("zone"),
@@ -256,5 +259,3 @@ def _live_publish_turn(mid, log_entry, f1, f2, flip):
         "fallback_b": bool((dec.get("b") or {}).get("fallback")),
     }
     _live_append_turn(mid, tick)
-
-
