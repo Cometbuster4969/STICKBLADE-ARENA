@@ -7,8 +7,11 @@
     "build": "next build --webpack",
     "check:player": "node scripts/check-player.mjs",
     "start": "next start",
-    "test": "node --test tests/*.test.mjs",
-    "test:e2e": "playwright test"
+    "test": "npm run test:intervals && npm run test:components",
+    "test:e2e": "playwright test",
+    "test:intervals": "node --test tests/*.test.mjs",
+    "test:components": "vitest run",
+    "test:watch": "vitest"
   },
   "dependencies": {
     "@fontsource/inter": "^5.3.0",
@@ -27,9 +30,14 @@
     "not dead"
   ],
   "devDependencies": {
-    "@playwright/test": "1.64.1"
+    "@playwright/test": "1.64.1",
+    "@testing-library/dom": "^10.4.2",
+    "@testing-library/react": "^16.3.3",
+    "@vitejs/plugin-react": "^6.2.1",
+    "jsdom": "^31.0.0",
+    "vitest": "^5.1.0"
   },
   "engines": {
-    "node": "^22.14.0 || ^24.0.0"
+    "node": "^22.22.2 || ^24.0.0"
   }
 }

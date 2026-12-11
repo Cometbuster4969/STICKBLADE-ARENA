@@ -12,7 +12,7 @@
 > Never delete deprioritized items — keep them as ledger entries so future
 > sessions don't re-propose them.
 
-**Last updated:** 2026-10-31 · supplied-audit follow-up on `arena/e0f85532-stickblade-arena`; see `AUDIT_FOLLOWUP.md`. Changes are saved locally; no push or deployment.
+**Last updated:** 2026-10-31 · main integration on `arena/e0f85532-stickblade-arena`; see `MERGE_READINESS.md`. Changes committed locally; no push or deployment.
 
 **Historical self-assessed grades (2026-09-08; not current independent validation):** Codebase 8.8 (was 8.4) · Security 8.7 · Research 8.6 (was 8.2)
 
@@ -37,6 +37,16 @@
 ---
 
 ## Current state at a glance
+
+**Local main integration (not deployed):** Integrated main `b19db568` on top
+of remediation checkpoint `b208dfa`, preserving the runtime/worker/prompt
+module split, upstream balance deduplication and both frontend unit-test
+tiers. Retained the explicit spec 1.2 / Pymunk 7.3.1 cutover and separate
+historical ratings. Fresh checks: 371 Python tests with real PostgreSQL,
+11 frontend unit tests, 6 production browser tests, production build,
+CI smoke scripts and dependency/security gates passed. Docker and the
+remote CI matrix still require verification. See `MERGE_READINESS.md`.
+The introductory site remains deliberately deferred.
 
 **Product:** Physics-based LLM benchmark. Two language models sword-fight
 in a 2D pymunk arena. Humans vote blind on who fought smarter. Per-model

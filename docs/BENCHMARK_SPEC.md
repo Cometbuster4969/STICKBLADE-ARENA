@@ -10,6 +10,7 @@
 |---|---|
 | **Benchmark version** | `1.2` |
 | **Physics version** | `1.0` |
+| **Engine** | `pymunk` **7.3.1**, pinned exactly in `stickblade/requirements.txt` — `engine_version` is hashed into the fingerprint, so a floating bound would let a `pip install` rewrite the frozen spec |
 | **Prompt version** | `2` (v1 → v2 on 2026-09-08, additive/soft cutover — AGENTS.md §10.5) |
 | **Spec fingerprint** | `b0efa5eaafab` — prompt v2 + pinned Pymunk 7.3.1; legacy `09de66effd02` / `029281ed627a` are separate, not comparable rating pools |
 | **Data licence** | CC-BY-SA-4.0 |
