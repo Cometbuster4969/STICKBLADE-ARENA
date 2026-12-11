@@ -31,13 +31,13 @@ const API_ORIGIN = "https://pioneer37-stickman-arena.hf.space";
 // machine that is not the one running the backend.
 const IS_PROD = process.env.NODE_ENV === "production";
 const PUBLIC_API_BASE = process.env.NEXT_PUBLIC_API_BASE
-  || (IS_PROD ? API_ORIGIN : "");
+  || "";
 
 const ContentSecurityPolicy = [
   "default-src 'self'",
   // Next.js injects inline scripts for hydration data; Vercel Analytics
   // beacon comes from va.vercel-scripts.com.
-  "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://va.vercel-scripts.com",
+  `script-src 'self' 'unsafe-inline' ${IS_PROD ? "" : "'unsafe-eval' "}https://va.vercel-scripts.com`,
   "script-src-elem 'self' 'unsafe-inline' https://va.vercel-scripts.com",
   // Inline styles are emitted by Next's CSS-in-JS and style tags.
   "style-src 'self' 'unsafe-inline'",
@@ -57,7 +57,7 @@ const ContentSecurityPolicy = [
 
 const ReportOnlyTrustedTypes = [
   "require-trusted-types-for 'script'",
-  "trusted-types nextjs default 'allow-duplicates'",
+  "trusted-types nextjs nextjs#bundler default 'allow-duplicates'",
 ].join("; ");
 
 const securityHeaders = [
@@ -78,12 +78,9 @@ const securityHeaders = [
     key: "Permissions-Policy",
     value: [
       "accelerometer=()",
-      "ambient-light-sensor=()",
       "autoplay=()",
-      "battery=()",
       "camera=()",
       "display-capture=()",
-      "document-domain=()",
       "encrypted-media=()",
       "fullscreen=(self)",
       "geolocation=()",
@@ -111,7 +108,7 @@ const securityHeaders = [
 const nextConfig = {
   reactStrictMode: true,
   poweredByHeader: false,
-  // Next 15 refuses cross-origin requests to the dev server unless the
+  // Next refuses cross-origin requests to the dev server unless the
   // host is allow-listed here. Sandbox/LAN previews are served from a
   // generated host, so without this every preview URL gets a blocked-origin
   // page instead of the site.
@@ -138,8 +135,8 @@ const nextConfig = {
   },
   // Same-origin API proxy. Lets the browser talk to the backend without
   // knowing where it lives — no CORS, no hard-coded host, works behind any
-  // preview URL. In production NEXT_PUBLIC_API_BASE is set to the HF Space
-  // and the browser calls it directly; this rewrite then simply goes unused.
+  // preview URL. The default remains same-origin in every environment. An explicitly
+  // configured NEXT_PUBLIC_API_BASE can opt into direct backend access.
   async rewrites() {
     // BACKEND_ORIGIN wins, then API_PROXY_TARGET (the knob the other branch
     // added), then: prod = the deployed Space, dev = local uvicorn. The
@@ -176,17 +173,6 @@ const nextConfig = {
       {
         source: "/:path*",
         headers: securityHeaders,
-      },
-      // Long-cache immutable Next static assets (already default on Vercel,
-      // but explicit doesn't hurt).
-      {
-        source: "/_next/static/:path*",
-        headers: [
-          {
-            key: "Cache-Control",
-            value: "public, max-age=31536000, immutable",
-          },
-        ],
       },
       // RFC 8288 Link headers on the homepage — pointers agents can use to
       // discover useful resources without parsing HTML. Three declared:

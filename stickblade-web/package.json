@@ -2,24 +2,24 @@
   "name": "stickblade-web",
   "version": "1.0.0",
   "private": true,
-  "engines": {
-    "node": ">=22.12"
-  },
   "scripts": {
     "dev": "next dev",
-    "build": "next build",
+    "build": "next build --webpack",
     "check:player": "node scripts/check-player.mjs",
     "start": "next start",
-    "test": "vitest run",
+    "test": "npm run test:intervals && npm run test:components",
+    "test:e2e": "playwright test",
+    "test:intervals": "node --test tests/*.test.mjs",
+    "test:components": "vitest run",
     "test:watch": "vitest"
   },
   "dependencies": {
     "@fontsource/inter": "^5.3.0",
     "@fontsource/rajdhani": "^5.3.0",
     "@vercel/analytics": "^2.0.1",
-    "next": "15.3.8",
-    "react": "^19.1.0",
-    "react-dom": "^19.1.0"
+    "next": "^16.4.3",
+    "react": "^19.2.9",
+    "react-dom": "^19.2.9"
   },
   "browserslist": [
     "Chrome >= 90",
@@ -30,10 +30,14 @@
     "not dead"
   ],
   "devDependencies": {
+    "@playwright/test": "1.64.1",
     "@testing-library/dom": "^10.4.2",
     "@testing-library/react": "^16.3.3",
     "@vitejs/plugin-react": "^6.2.1",
     "jsdom": "^31.0.0",
     "vitest": "^5.1.0"
+  },
+  "engines": {
+    "node": "^22.22.2 || ^24.0.0"
   }
 }

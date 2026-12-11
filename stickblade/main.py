@@ -28,7 +28,7 @@ def _empty_telemetry():
             "last_provider_used": "",
             # §33: billed tokens, as reported by the provider. Accumulated
             # per fighter so cost per match is measured, not estimated.
-            "prompt_tokens": 0, "completion_tokens": 0, "api_calls": 0}
+            "prompt_tokens": 0, "completion_tokens": 0, "api_calls": 0, "usage_complete": True}
 from moves import MoveController
 from combat import CombatSystem
 from brains import make_brain, build_state
@@ -55,7 +55,7 @@ def parse_args():
     ap.add_argument("--seed", type=int, default=None,
                     help="seed the RNG + scripted brains for a "
                          "reproducible match")
-    ap.add_argument("--fallback-policy", default="operational",
+    ap.add_argument("--fallback-policy", default="strict",
                     choices=["strict", "operational", "demo"],
                     help="strict = any fallback makes the match "
                          "ranking-ineligible")
@@ -86,7 +86,7 @@ class Match:
     def __init__(self, p1_kind, p2_kind, sharp, fx, log_path=None,
                  mode="macro", weapon="sword", arena="normal", api_key=None,
                  blindfolded=False, seed=None, match_length="full",
-                 max_turns=None, fallback_policy="operational"):
+                 max_turns=None, fallback_policy="strict"):
         from weapons import WEAPONS, WEAPON_ZONES
         from benchmark import (max_turns_for, MATCH_LENGTHS,
                                DEFAULT_MATCH_LENGTH, DEFAULT_FALLBACK_POLICY,
@@ -214,6 +214,7 @@ class Match:
         s2 = build_state(self.f2, self.f1, self.turn, self.max_turns,
                          self.last_events, arena=self.arena,
                          blindfolded=self.blindfolded)
+        self._thinking_steps = 0
         self.pending = {}
         self._turn_t0 = time.time()
         self._turn_started_at = {"1": self._turn_t0, "2": self._turn_t0}
@@ -281,6 +282,7 @@ class Match:
             # Provider-reported token usage for this turn (§33). The brain
             # accumulates it across retries and buddy fallbacks, so a match
             # that fell back still reports what it actually burned.
+            t["usage_complete"] = t["usage_complete"] and reply.get("_usage_complete", True)
             use = reply.get("_usage") or {}
             try:
                 t["prompt_tokens"] += int(use.get("prompt_tokens") or 0)
@@ -314,12 +316,14 @@ class Match:
         # Deterministic replay log: the exact decisions, in order. Together
         # with the seed + physics version this is what makes a published
         # result reproducible (spec §8).
-        entry = {"turn": self.turn,
+        entry = {"turn": self.turn, "thinking_steps": self._thinking_steps,
                  "a": {"action": r1.get("action"), "footwork": r1.get("footwork")},
                  "b": {"action": r2.get("action"), "footwork": r2.get("footwork")}}
         if self.mode == "joint":
             entry["a"]["joints"] = r1.get("joints")
             entry["b"]["joints"] = r2.get("joints")
+            entry["a"]["macro_in_joint"] = bool(r1.get("_macro_in_joint"))
+            entry["b"]["macro_in_joint"] = bool(r2.get("_macro_in_joint"))
             entry["a"]["fire"] = bool(r1.get("fire"))
             entry["b"]["fire"] = bool(r2.get("fire"))
         self.action_log.append(entry)
@@ -353,10 +357,12 @@ class Match:
                 "prompt_tokens": t["prompt_tokens"],
                 "completion_tokens": t["completion_tokens"],
                 "api_calls": t["api_calls"],
+                "usage_complete": t["usage_complete"],
             }
         a, b = _sum(1), _sum(2)
         fb_used = bool(a["fallback_turns"] or b["fallback_turns"])
         return provenance(
+            usage_complete_a=a["usage_complete"], usage_complete_b=b["usage_complete"],
             model_requested_a=self._req_kind(1),
             model_requested_b=self._req_kind(2),
             model_used_a=a["model_used"], model_used_b=b["model_used"],
@@ -483,6 +489,7 @@ class Match:
             if self.phase_t <= 0:
                 self._start_thinking()
         elif self.phase == Match.PH_THINK:
+            self._thinking_steps += C.SUBSTEPS
             # idle physics while brains think (fighters hold stance)
             for _ in range(C.SUBSTEPS):
                 self.step_physics(C.DT)

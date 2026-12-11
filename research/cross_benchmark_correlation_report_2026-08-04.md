@@ -1,12 +1,20 @@
-# Cross-benchmark correlation study — report
+# Cross-benchmark correlation study — historical report
+
+> **Audit correction — 2026-11-01:** the frozen-pack results CSV is absent.
+> The post-pack tables and completion/cost claims below are retained only as
+> historical assertions, **not verified findings**. Do not cite them as current
+> reproducible evidence. Original-only analysis is reproducible from the three
+> checked-in snapshots; it does not establish construct validity, a tight
+> correlation, or equivalence/non-equivalence of the two rating systems.
+> See [VALIDATION_STATUS.md](./VALIDATION_STATUS.md).
 
 **Snapshot:** 2026-08-04 (original) + frozen pack v1 (2026-08-13)
 **Script:** [`research/cross_benchmark_correlation.py`](./cross_benchmark_correlation.py)
-**Data files (checked in for full reproduction):**
+**Available original snapshot files (post-pack input is missing):**
 - `research/export_snapshot_2026-08-04.json` — 467 organic rated matches
 - `research/lb_perceived_snapshot_2026-08-04.json` — 36 perceived-Elo rows
 - `research/lb_objective_snapshot_2026-08-04.json` — 22 objective-stats rows
-- `research/frozen_pack_v1_results.csv` — 100 reproducible matches (Tier-A #4)
+- **MISSING:** `research/frozen_pack_v1_results.csv`. The 100-match post-pack claims below are archival, not reproduced evidence.
 
 ---
 

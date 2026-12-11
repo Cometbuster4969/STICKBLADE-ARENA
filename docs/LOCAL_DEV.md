@@ -13,16 +13,16 @@ sudo apt-get install -y libsdl2-2.0-0 libsdl2-image-2.0-0 libsdl2-mixer-2.0-0 \
                         libsdl2-ttf-2.0-0 libfreetype6
 
 cd stickblade
-pip install -r requirements.txt
-pip install pytest                       # dev-only, deliberately not in requirements
+pip install --require-hashes -r requirements.lock
+pip install -r ../requirements-dev.txt     # dev-only test/security tools
 SDL_VIDEODRIVER=dummy uvicorn server:app --reload --port 8000
 ```
 
 ```bash
 cd stickblade-web
-npm install
+npm ci                                   # honor the committed lockfile
 npm run dev                              # http://localhost:3000
-npm test                                 # Vitest, headless jsdom
+npm test                                 # Node intervals + Vitest components
 ```
 
 The frontend defaults to **same-origin** API calls: `next.config.mjs` proxies
@@ -32,7 +32,7 @@ hard-coded host, works from a phone on the same LAN.
 ## Tests
 
 ```bash
-python3 -m pytest -q                           # 253 cases, ~35 s, headless
+python3 -m pytest -q                           # isolated suite; PostgreSQL tests need a disposable DB
 python3 -m pytest tests -q -k physics          # one subset
 python3 -m pytest tests/test_replay_determinism.py -q -vv
 ```
@@ -52,7 +52,7 @@ directly (`SDL_VIDEODRIVER=dummy python stickblade/test_bow_mobility.py`), and
 `stickblade/conftest.py` keeps them out of collection even if you point pytest
 at that directory.
 
-Frontend tests are Vitest + jsdom + Testing Library, scoped to the voting
+Frontend component tests are Vitest + jsdom + Testing Library, scoped to the voting
 surface (`stickblade-web/tests/VotePanel.test.js`). They exist to catch a
 leak path the backend suite cannot see: a model name reaching the DOM through
 text or an `aria-label` before the vote. Run them with `npm test` in
@@ -135,3 +135,9 @@ variable to an absolute path.
   published result. The CI fingerprint assertion is the tripwire.
 - Accessibility state lives on `<html data-motion|data-contrast|data-fx>` and is
   styled purely in CSS — don't add JS branches for it.
+
+`npm test` runs both Node interval tests and Vitest components. Production
+browser tests are separate: build with `BACKEND_ORIGIN=http://127.0.0.1:8000`
+then run `npm run test:e2e` (install Chromium with Playwright first).
+Use Node 22.22.2+ or Node 24; older Node 22 releases do not satisfy jsdom.
+See `MERGE_READINESS.md` for integration evidence and deployment prerequisites.

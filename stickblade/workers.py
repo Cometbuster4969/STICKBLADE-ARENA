@@ -74,7 +74,7 @@ def run_simulation(mid):
             seed = _row_get(m, "seed")
         match_length = mm.get("match_length") or _row_get(m, "match_length") or "full"
         fallback_policy = (mm.get("fallback_policy")
-                           or _row_get(m, "fallback_policy") or "operational")
+                           or _row_get(m, "fallback_policy") or "strict")
         match = Match(slot_left, slot_right, sharp, fx,
                       log_path=os.path.join(store.root, f"log_{mid}.json"),
                       mode=mode,
@@ -98,8 +98,8 @@ def run_simulation(mid):
         # coordinates, so the blind/flip stays consistent.
         try:
             from brains import pre_fight_quip
-            name_left  = C.ARENA_MODELS.get(slot_left,  slot_left)
-            name_right = C.ARENA_MODELS.get(slot_right, slot_right)
+            name_left  = "Fighter A" if m["blind"] else C.ARENA_MODELS.get(slot_left, slot_left)
+            name_right = "Fighter B" if m["blind"] else C.ARENA_MODELS.get(slot_right, slot_right)
             weap = MATCH_MODES.get(mid, {}).get("weapon", "sword")
             quip_a = pre_fight_quip(match.b1, name_right, weapon=weap)
             quip_b = pre_fight_quip(match.b2, name_left,  weapon=weap)
@@ -108,7 +108,7 @@ def run_simulation(mid):
             # generate BEFORE the physics loop starts, so users see the
             # trash-talk within ~5-15s instead of waiting the full 30-90s
             # for the replay JSON. Canvas-side keys (a/b), no model names.
-            _live_set(mid, quips={"a": quip_a, "b": quip_b})
+            _live_set(mid, quips=None if m["blind"] else {"a": quip_a, "b": quip_b})
         except Exception as e:
             print(f"[quip] failed: {e}")
         # Budget SIM frames only — LLM thinking time must not eat the match.
@@ -379,5 +379,3 @@ def tournament_worker_loop():
                 store.set_tournament_status(tid, "error", _safe_err(e))
             except Exception:
                 pass
-
-

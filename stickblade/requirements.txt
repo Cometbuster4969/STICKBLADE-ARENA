@@ -1,25 +1,12 @@
-pygame>=2.5
-# The physics engine is PINNED ON PURPOSE — do not loosen this to `>=`.
-#
-# `benchmark.physics_spec()` publishes `engine_version` and the spec
-# fingerprint hashes it, so the resolved pymunk version is part of the
-# benchmark's IDENTITY. A floating bound means a routine `pip install` can
-# silently rewrite the frozen spec: pymunk 7.3.0 hashes to 09de66effd02
-# (the value every published replay carries); 7.3.1 hashes to 0330fdac94ab.
-# Two matches with different fingerprints are, by this project's own rule,
-# not comparable.
-#
-# Upgrading pymunk is therefore a benchmark change, not a dependency bump:
-#   bump PHYSICS_VERSION -> update the pinned fingerprint in
-#   .github/workflows/ci.yml and docs/BENCHMARK_SPEC.md -> record it in
-#   CHANGELOG.md -> re-run the balance sweep.
-# tests/test_benchmark_spec.py::test_engine_version_is_pinned fails loudly
-# if the installed engine drifts from this line.
-pymunk==7.3.0
+pygame==2.6.1
+# Spec 1.2 intentionally pins 7.3.1 and isolates its rating pool.
+# Legacy main used 7.3.0 / 09de66effd02; do not relabel those matches.
+# Install the hashed transitive requirements.lock in CI and containers.
+pymunk==7.3.1
 # Web arena backend:
-fastapi>=0.110
-uvicorn>=0.29
-httpx>=0.27
+fastapi==0.162.0
+uvicorn==0.54.0
+httpx==0.28.1
 # Optional — only needed for direct GPT/Gemini brains (OpenRouter needs none):
-openai>=1.30
-google-genai>=1.0
+openai==3.42.0
+google-genai==2.34.0

@@ -1,0 +1,10 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {tieBands} from '../lib/rating-bands.mjs';
+const r=(model,rating,ci_low,ci_high)=>({model,rating,ci_low,ci_high});
+const groups=rs=>tieBands(rs).map(g=>g.rows.map(r=>r.model));
+test('disjoint descending intervals do not tie',()=>assert.deepEqual(groups([r('A',1200,1150,1250),r('B',800,750,850)]),[['A'],['B']]));
+test('overlapping intervals group, including touching endpoints',()=>assert.deepEqual(groups([r('A',1100,1000,1200),r('B',900,800,1000)]),[['A','B']]));
+test('a wide lower-rated interval bridges earlier groups',()=>assert.deepEqual(groups([r('A',1200,1190,1210),r('B',1100,1090,1110),r('C',1000,900,1300)]),[['A','B','C']]));
+test('missing intervals stay unknown, not universal ties',()=>assert.deepEqual(groups([r('A',1000,null,null),r('B',900,850,950)]),[['A'],['B']]));
+test('empty and reversed input are stable',()=>{assert.deepEqual(groups([]),[]);assert.deepEqual(groups([r('B',800,750,850),r('A',1200,1150,1250)]),[['A'],['B']]);});

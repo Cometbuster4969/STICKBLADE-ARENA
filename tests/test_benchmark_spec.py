@@ -1,4 +1,4 @@
-"""Benchmark specification v1.0 — the ruleset must be complete, stable and
+"""Benchmark specification v1.2 — the ruleset must be complete, stable and
 sensitive to change (action-plan §1).
 
 If the physics constants drift and the fingerprint does NOT change, the
@@ -30,7 +30,7 @@ def test_spec_has_every_section_the_action_plan_requires():
 
 
 def test_versions_are_declared():
-    assert B.BENCHMARK_VERSION == "1.0"
+    assert B.BENCHMARK_VERSION == "1.2"
     assert B.PHYSICS_VERSION == "1.0"
     assert isinstance(B.SPEC_FINGERPRINT, str) and len(B.SPEC_FINGERPRINT) == 12
 
@@ -42,8 +42,8 @@ def test_fingerprint_is_stable_across_calls():
 # Pinned per prompt version, mirroring the assertion in ci.yml. The fingerprint
 # hashes PROMPT_VERSION *and* `physics.engine_version`, so it moves when either
 # the prompt or the resolved pymunk version changes.
-PINNED_FINGERPRINTS = {1: "029281ed627a", 2: "09de66effd02"}
-PINNED_ENGINE = "pymunk==7.3.0"
+PINNED_FINGERPRINTS = {2: "b0efa5eaafab"}  # spec 1.2, not the legacy prompt-only pool
+PINNED_ENGINE = "pymunk==7.3.1"
 
 
 def test_engine_version_is_pinned_in_requirements():
@@ -51,9 +51,9 @@ def test_engine_version_is_pinned_in_requirements():
 
     `physics_spec()` publishes `engine_version` and `fingerprint()` hashes it,
     so an unpinned `pymunk>=7.0` lets a routine `pip install` change the
-    frozen spec without touching a line of this repository: pymunk 7.3.0
-    hashes to 09de66effd02 (the value on every published replay), 7.3.1 to
-    0330fdac94ab. That is exactly the silent-drift failure the version story
+    frozen spec without touching a line of this repository. Under the
+    legacy spec 1.0/prompt v2, pymunk 7.3.0 hashed to 09de66effd02 and
+    7.3.1 to 0330fdac94ab. Spec 1.2 intentionally uses a separate pool. That is exactly the silent-drift failure the version story
     exists to prevent, so the requirement is asserted here rather than trusted.
     """
     from pathlib import Path
@@ -113,7 +113,7 @@ def test_match_lengths():
 def test_fallback_policy_drives_ranking_eligibility():
     op = B.provenance("a", "b", fallback_policy="operational",
                       fallback_used=True)
-    assert op["ranking_eligible"] is True
+    assert op["ranking_eligible"] is False
     strict = B.provenance("a", "b", fallback_policy="strict",
                           fallback_used=True)
     assert strict["ranking_eligible"] is False
@@ -136,9 +136,10 @@ def test_provenance_records_every_field_the_plan_asks_for():
 
 
 def test_verify_replay_accepts_a_well_formed_replay():
-    good = {"meta": {"provenance": {"benchmark_version": "1.0",
+    good = {"meta": {"provenance": {"benchmark_version": B.BENCHMARK_VERSION,
                                     "physics_version": "1.0",
-                                    "prompt_version": 1,
+                                    "prompt_version": __import__("brains").PROMPT_VERSION,
+                                    "spec_fingerprint": B.SPEC_FINGERPRINT,
                                     "seed": 7}, "total_turns": 3,
                      "action_log": [{"turn": 1, "a": {"action": "thrust"},
                                      "b": {"action": "ready"}},

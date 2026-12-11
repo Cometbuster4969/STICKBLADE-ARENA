@@ -284,11 +284,31 @@ class LocalStorage:
                 # sqlite3's txn tracker getting confused after mixed DDL.
                 c.commit()
 
+        # Preserve the legacy aggregate as explicitly unversioned. Never
+        # attribute existing mixed ratings to the current prompt/engine.
+        with self._conn() as c:
+            for side in ("a", "b"):
+                if "usage_complete_"+side not in {r[1] for r in c.execute("PRAGMA table_info(matches)")}:
+                    c.execute("ALTER TABLE matches ADD COLUMN usage_complete_"+side+" INTEGER DEFAULT 1")
+            columns = {r[1] for r in c.execute("PRAGMA table_info(elo)")}
+            if "spec_fingerprint" not in columns:
+                c.execute("ALTER TABLE elo RENAME TO elo_legacy_migration")
+                c.execute("""CREATE TABLE elo (
+                    model TEXT, sharp TEXT, weapon TEXT, mode TEXT, arena TEXT,
+                    blindfolded INTEGER, spec_fingerprint TEXT NOT NULL,
+                    rating REAL DEFAULT 1000, wins INTEGER DEFAULT 0,
+                    losses INTEGER DEFAULT 0, draws INTEGER DEFAULT 0,
+                    PRIMARY KEY(model,sharp,weapon,mode,arena,blindfolded,spec_fingerprint))""")
+                c.execute("""INSERT INTO elo SELECT model,sharp,weapon,mode,arena,
+                    blindfolded,'legacy-unversioned',rating,wins,losses,draws
+                    FROM elo_legacy_migration""")
+                c.execute("DROP TABLE elo_legacy_migration")
+
     # ----------------------------------------------------------- matches
     def create_match(self, model_a, model_b, sharp, blind=True, weapon="sword",
                      mode="macro", arena="normal", blindfolded=False,
                      seed=None, match_length="full", max_turns=None,
-                     fallback_policy="operational"):
+                     fallback_policy="strict"):
         """Insert a new match. mode/arena/blindfolded default to the
         historic defaults (macro control, normal arena, not blindfolded)
         so any caller that hasn't been updated behaves exactly as before.
@@ -370,7 +390,7 @@ class LocalStorage:
                 " ranking_eligible=?, models_used_a=?, models_used_b=?,"
                 " prompt_tokens_a=?, completion_tokens_a=?,"
                 " prompt_tokens_b=?, completion_tokens_b=?,"
-                " api_calls_a=?, api_calls_b=?"
+                " api_calls_a=?, api_calls_b=?, usage_complete_a=?, usage_complete_b=?"
                 " WHERE id=?",
                 (prov.get("model_used_a"), prov.get("model_used_b"),
                  prov.get("provider_used_a"), prov.get("provider_used_b"),
@@ -378,7 +398,7 @@ class LocalStorage:
                  prov.get("latency_ms_a"), prov.get("latency_ms_b"),
                  int(prov.get("invalid_actions_a") or 0),
                  int(prov.get("invalid_actions_b") or 0),
-                 int(bool(prov.get("ranking_eligible", True))),
+                 int(bool(prov.get("ranking_eligible", True)) and not prov.get("fallback_used")),
                  _j(prov.get("models_used_a")), _j(prov.get("models_used_b")),
                  # §33: what the providers actually billed. Zero (not NULL)
                  # when a provider does not report usage, so a cost rollup
@@ -389,6 +409,8 @@ class LocalStorage:
                  int(prov.get("completion_tokens_b") or 0),
                  int(prov.get("api_calls_a") or 0),
                  int(prov.get("api_calls_b") or 0),
+                 int(bool(prov.get("usage_complete_a",True))),
+                 int(bool(prov.get("usage_complete_b",True))),
                  mid))
 
     def metrics_snapshot(self):
@@ -436,7 +458,7 @@ class LocalStorage:
             "rates": {
                 "completion": round(done / total, 4) if total else 0.0,
                 "error": round(err / total, 4) if total else 0.0,
-                "failure_24h": round(day_err / day_done + day_err, 4)
+                "failure_24h": round(day_err / (day_done + day_err), 4)
                                if (day_done + day_err) else 0.0,
                 "fallback": round(fb / done, 4) if done else 0.0,
                 "vote_through": round(voted / done, 4) if done else 0.0,
@@ -469,8 +491,19 @@ class LocalStorage:
     def finish_match(self, mid, winner_side, method, turns, replay,
                      commentary=None, provenance=None):
         path = os.path.join(self.replay_dir, mid + ".json")
-        with open(path, "w") as f:
-            json.dump(replay, f, separators=(",", ":"))
+        import tempfile
+        with tempfile.NamedTemporaryFile(mode="w", dir=self.replay_dir,
+                                         suffix=".tmp", delete=False) as f:
+            tmp = f.name
+            try:
+                json.dump(replay, f, separators=(",", ":"))
+            except BaseException:
+                os.unlink(tmp)
+                raise
+        os.replace(tmp, path)
+        # Eligibility MUST be durable before status=done permits a vote.
+        if provenance:
+            self.set_provenance(mid, provenance)
         # Tier S #3: extract proxy metrics from replay.meta.metrics
         # and persist as top-level columns on `matches`. Kept optional
         # (COALESCE-safe) so a replay build that didn't include metrics
@@ -493,12 +526,6 @@ class LocalStorage:
                  m.get("fallback_turns_a"), m.get("fallback_turns_b"),
                  m.get("avg_distance"),
                  mid))
-        # benchmark spec v1.0: persist the outcome-side provenance
-        # (model/provider actually used, latency, fallback, invalid
-        # actions, ranking eligibility).
-        if provenance:
-            self.set_provenance(mid, provenance)
-
     def get_match(self, mid):
         with self._conn() as c:
             r = c.execute("SELECT * FROM matches WHERE id=?", (mid,)).fetchone()
@@ -519,7 +546,7 @@ class LocalStorage:
         return [dict(r) for r in rows]
 
     def export_matches(self, since=None, until=None, limit=10000,
-                       include_votes=True):
+                       include_votes=True, public_only=False):
         """Tier-A #3: bulk export of completed matches for the dataset
         dump. Powers /api/export and the eventual daily HF Datasets
         snapshot (huggingface.co/datasets/Pioneer37/stickblade-matches).
@@ -548,8 +575,9 @@ class LocalStorage:
         /api/replay/{mid} endpoint per-id after seeing the match in the
         export.
         """
-        from brains import PROMPT_VERSION
         where = ["status='done'"]
+        if public_only:
+            where.append("(blind=0 OR voted=1)")
         params = []
         if since is not None:
             where.append("created >= ?"); params.append(float(since))
@@ -577,10 +605,6 @@ class LocalStorage:
                     by_mid.setdefault(v["match_id"], []).append(v)
                 for r in rows:
                     r["votes"] = by_mid.get(r["id"], [])
-                    r["prompt_version"] = PROMPT_VERSION
-            else:
-                for r in rows:
-                    r["prompt_version"] = PROMPT_VERSION
         return rows
 
     def vote_rate_stats(self, window_days=7):
@@ -671,19 +695,16 @@ class LocalStorage:
 
     # ----------------------------------------------------------- voting / elo
     def _get_elo(self, c, model, sharp, weapon, mode="macro", arena="normal",
-                 blindfolded=0):
-        """Fetch or lazily-create the elo row for a specific eval cell.
-        Cell key is (model, sharp, weapon, mode, arena, blindfolded)
-        — Tier S #3 extension of the #2 key. See AGENTS.md §10.5."""
-        r = c.execute("SELECT rating FROM elo WHERE model=? AND sharp=?"
-                      " AND weapon=? AND mode=? AND arena=? AND blindfolded=?",
-                      (model, sharp, weapon, mode, arena, blindfolded)).fetchone()
-        if r:
-            return r["rating"]
-        c.execute("INSERT INTO elo (model, sharp, weapon, mode, arena,"
-                  " blindfolded, rating) VALUES (?,?,?,?,?,?,?)",
-                  (model, sharp, weapon, mode, arena, blindfolded, START_ELO))
-        return START_ELO
+                 blindfolded=0, spec_fingerprint=None):
+        from benchmark import SPEC_FINGERPRINT
+        fp = spec_fingerprint or SPEC_FINGERPRINT
+        key = (model, sharp, weapon, mode, arena, blindfolded, fp)
+        c.execute("INSERT INTO elo (model,sharp,weapon,mode,arena,blindfolded,"
+                  "spec_fingerprint,rating) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING",
+                  (*key, START_ELO))
+        return c.execute("SELECT rating FROM elo WHERE model=? AND sharp=? AND weapon=?"
+                         " AND mode=? AND arena=? AND blindfolded=? AND spec_fingerprint=?",
+                         key).fetchone()["rating"]
 
     @staticmethod
     def _unflip_choice(choice, flip):
@@ -697,123 +718,57 @@ class LocalStorage:
 
     def record_vote(self, mid, choice, axes=None, confidence=None,
                     voter_tier="casual"):
-        """Record a vote. Updates Elo once per match.
+        """Claim, insert vote, update ratings and reveal in ONE transaction.
 
-        choice      'a' | 'b' | 'draw' (canvas-side) — the TACTICAL vote.
-                    This is the only axis that moves a rating.
-        axes        optional dict with any of execution / entertainment /
-                    deserved  ('a'|'b'|'draw'), collected separately so we
-                    can measure tactical quality vs entertainment value
-                    instead of silently conflating them (action-plan §6).
-        confidence  optional int 1-5, self-reported certainty.
-        voter_tier  'casual' (default) or 'expert' — self-declared. Stored,
-                    never mixed: an expert vote and a casual vote are
-                    different measurements of the same match, and pooling
-                    them silently would let a small expert sample be
-                    drowned out (or, worse, presented as if it were the
-                    public's verdict). Both are always separable by filter.
-
-        Ranking eligibility: matches flagged ineligible (strict policy with
-        a fallback, or demo matches) still record the vote and reveal the
-        models, but do NOT move Elo. The payload says so explicitly.
+        BEGIN IMMEDIATE also serializes competing processes/connections,
+        not just threads sharing this object. A failed write rolls it all back.
+        Legacy votes with a missing flag are reconciled without re-rating.
         """
-        m = self.get_match(mid)
-        if not m or m["status"] != "done":
-            return None
-        if m["voted"]:
-            return {"already_voted": True, **self.reveal(mid)}
-        axes = axes or {}
-        def _axis(name):
-            v = axes.get(name)
-            return v if v in ("a", "b", "draw") else None
-        try:
-            conf = int(confidence) if confidence is not None else None
-        except (TypeError, ValueError):
-            conf = None
-        if conf is not None:
-            conf = max(1, min(5, conf))
-        # Anything not explicitly "expert" is casual. We do not verify the
-        # claim — there is no identity here — which is exactly why the tier
-        # is reported alongside the numbers rather than used to override
-        # them.
-        tier = "expert" if str(voter_tier or "").lower() == "expert" else "casual"
-        self._insert_vote(mid, choice, _axis("execution"),
-                          _axis("entertainment"), _axis("deserved"), conf,
-                          tier)
-        if int(m.get("ranking_eligible") if m.get("ranking_eligible") is not None
-               else 1) == 0:
-            # Recorded, revealed, but deliberately unranked.
-            with self._lock, self._conn() as c:
-                c.execute("UPDATE matches SET voted=1 WHERE id=?", (mid,))
-            return {"elo_change": {}, "ranking_excluded": True,
-                    "exclusion_reason": self._exclusion_reason(m),
-                    **self.reveal(mid)}
-        sharp = m["sharp"]
-        weapon = m.get("weapon") or "sword"
-        # Pull mode + arena + blindfolded from the match row so votes
-        # route to the SAME elo cell the match was played under. Pre-
-        # migration matches (NULL fields) fall back to historic
-        # defaults — macro/normal/not-blindfolded — because that's what
-        # every historical match actually was.
-        mode = m.get("mode") or "macro"
-        arena = m.get("arena") or "normal"
-        blindfolded = int(m.get("blindfolded") or 0)
-        flip = bool(m.get("flip"))
-        a, b = m["model_a"], m["model_b"]
-        # translate canvas vote -> model_a/model_b axis
-        choice_model = self._unflip_choice(choice, flip)
+        from voting import vote_fields, elo_delta
+        fields = vote_fields(choice, axes, confidence, voter_tier)
+        result = {}
         with self._lock, self._conn() as c:
-            # Self-play (mirror match): both fighters ARE the same row. Elo
-            # delta must be zero (you can't beat yourself) and W/L would
-            # double-update the same row and clobber. Log as a single draw.
-            if a == b:
-                self._get_elo(c, a, sharp, weapon, mode, arena, blindfolded)
-                c.execute("UPDATE elo SET draws=draws+1 "
-                          "WHERE model=? AND sharp=? AND weapon=?"
-                          " AND mode=? AND arena=? AND blindfolded=?",
-                          (a, sharp, weapon, mode, arena, blindfolded))
+            c.execute("BEGIN IMMEDIATE")
+            row = c.execute("SELECT * FROM matches WHERE id=?", (mid,)).fetchone()
+            if not row or row['status'] != 'done':
+                return None
+            m = dict(row)
+            exists = c.execute("SELECT 1 FROM votes WHERE match_id=?", (mid,)).fetchone()
+            if m['voted'] or exists:
                 c.execute("UPDATE matches SET voted=1 WHERE id=?", (mid,))
-                return {"elo_change": {a: 0.0}, **self.reveal(mid)}
-            ra, rb = (self._get_elo(c, a, sharp, weapon, mode, arena, blindfolded),
-                      self._get_elo(c, b, sharp, weapon, mode, arena, blindfolded))
-            ea = 1.0 / (1.0 + 10 ** ((rb - ra) / 400.0))
-            sa = {"a": 1.0, "b": 0.0, "draw": 0.5}[choice_model]
-            ra2 = ra + K_FACTOR * (sa - ea)
-            rb2 = rb + K_FACTOR * ((1.0 - sa) - (1.0 - ea))
-            # Column names ({wa}/{la}/{da}) and WHERE clause ({W}) are Python
-            # string CONSTANTS defined here — never user input. User values
-            # flow through the (ra2, *ax) params tuple (parameterized).
-            # Bandit flags all of these as B608 SQL injection but they aren't;
-            # B608 is globally skipped in .bandit for this reason.
-            wa, la, da = ("wins", "losses", "draws")
-            W = ("model=? AND sharp=? AND weapon=? AND mode=? AND arena=?"
-                 " AND blindfolded=?")
-            ax = (a, sharp, weapon, mode, arena, blindfolded)
-            bx = (b, sharp, weapon, mode, arena, blindfolded)
-            if choice_model == "a":
-                c.execute(f"UPDATE elo SET rating=?, {wa}={wa}+1 WHERE {W}", (ra2, *ax))
-                c.execute(f"UPDATE elo SET rating=?, {la}={la}+1 WHERE {W}", (rb2, *bx))
-            elif choice_model == "b":
-                c.execute(f"UPDATE elo SET rating=?, {la}={la}+1 WHERE {W}", (ra2, *ax))
-                c.execute(f"UPDATE elo SET rating=?, {wa}={wa}+1 WHERE {W}", (rb2, *bx))
+                result['already_voted'] = True
             else:
-                c.execute(f"UPDATE elo SET rating=?, {da}={da}+1 WHERE {W}", (ra2, *ax))
-                c.execute(f"UPDATE elo SET rating=?, {da}={da}+1 WHERE {W}", (rb2, *bx))
-            c.execute("UPDATE matches SET voted=1 WHERE id=?", (mid,))
-        return {"elo_change": {a: round(ra2 - ra, 1), b: round(rb2 - rb, 1)},
-                **self.reveal(mid)}
-
-    def _insert_vote(self, mid, choice, execution=None, entertainment=None,
-                     deserved=None, confidence=None, voter_tier="casual"):
-        """Persist one vote row, carrying every axis we collect."""
-        with self._lock, self._conn() as c:
-            c.execute("INSERT INTO votes (id, match_id, created, choice,"
-                      " execution, entertainment, deserved, confidence,"
-                      " voter_tier)"
-                      " VALUES (?,?,?,?,?,?,?,?,?)",
-                      (uuid.uuid4().hex[:12], mid, time.time(), choice,
-                       execution, entertainment, deserved, confidence,
-                       voter_tier))
+                c.execute("INSERT INTO votes (id,match_id,created,choice,execution,"
+                          "entertainment,deserved,confidence,voter_tier) VALUES (?,?,?,?,?,?,?,?,?)",
+                          (uuid.uuid4().hex[:12], mid, time.time(), choice,
+                           fields['execution'], fields['entertainment'], fields['deserved'],
+                           fields['confidence'], fields['voter_tier']))
+                fp = m.get('spec_fingerprint')
+                eligible = m.get('ranking_eligible') != 0 and bool(fp) and not m.get('fallback_used')
+                if eligible:
+                    a, b = m['model_a'], m['model_b']
+                    cell = (m['sharp'], m.get('weapon') or 'sword', m.get('mode') or 'macro',
+                            m.get('arena') or 'normal', int(m.get('blindfolded') or 0), fp)
+                    ratings = {model: self._get_elo(c, model, *cell) for model in sorted({a,b})}
+                    picked = self._unflip_choice(choice, bool(m.get('flip')))
+                    da, db = (0., 0.) if a == b else elo_delta(ratings[a], ratings[b], picked)
+                    for model, delta, outcome in ((a, da, picked), (b, db,
+                            {'a':'b','b':'a','draw':'draw'}[picked])):
+                        if a == b and model == b and result.get('elo_change'):
+                            break
+                        win, loss, draw = ((0,0,1) if a == b else
+                                          (int(outcome == 'a'), int(outcome == 'b'), int(outcome == 'draw')))
+                        c.execute("UPDATE elo SET rating=rating+?,wins=wins+?,losses=losses+?,"
+                                  "draws=draws+? WHERE model=? AND sharp=? AND weapon=? AND mode=?"
+                                  " AND arena=? AND blindfolded=? AND spec_fingerprint=?",
+                                  (delta,win,loss,draw,model,*cell))
+                        result.setdefault('elo_change', {})[model] = round(delta, 1)
+                else:
+                    result.update(elo_change={}, ranking_excluded=True,
+                                  exclusion_reason=self._exclusion_reason(m))
+                c.execute("UPDATE matches SET voted=1 WHERE id=?", (mid,))
+        # Reveal reads a new connection only AFTER commit.
+        return {**result, **self.reveal(mid)}
 
     @staticmethod
     def _exclusion_reason(m):
@@ -919,122 +874,14 @@ class LocalStorage:
                       (winner_model, tid, round_n, slot))
 
     def objective_leaderboard(self, sharp=None, weapon=None, mode=None,
-                              arena=None, blindfolded=None):
-        """Objective-skill leaderboard — aggregates per-model proxy
-        metrics across all completed matches (whether voted on or not).
-        Independent of the human-vote Elo path. See Tier-S #3.
-
-        For each model, computes:
-          matches            total done matches this model played
-          damage_per_turn    total damage dealt / total turns played
-          hit_rate           hits_landed / hits_attempted. NOT a rate in
-                             [0,1]: hit events are counted per contact while
-                             attempts are counted per decision, so macro
-                             bouts can exceed 1.0. See METHODOLOGY.md and
-                             the "Hits/atk" label the UI already uses.
-          fallback_rate      fallback_turns / total_turns (lower = better)
-          avg_distance       mean of match-level avg_distance
-          wins/losses/draws  from winner_side (only when voted, so N may
-                             be lower than `matches`)
-
-        Since a match has two fighters, each done match contributes to
-        BOTH models' stats — model_a gets *_a fields, model_b gets *_b.
-        Excludes matches where the metric column is NULL (pre-Tier-S-3
-        matches don't have these fields populated).
-
-        Filters mirror the vote-based leaderboard for consistency."""
-        with self._conn() as c:
-            where = ["status='done'", "damage_dealt_a IS NOT NULL"]
-            params = []
-            if sharp:  where.append("sharp=?");  params.append(sharp)
-            if weapon: where.append("weapon=?"); params.append(weapon)
-            if mode:   where.append("mode=?");   params.append(mode)
-            if arena:  where.append("arena=?");  params.append(arena)
-            if blindfolded is not None:
-                where.append("blindfolded=?")
-                params.append(int(bool(blindfolded)))
-            # 'where' is hardcoded strings only; user values through `params`.
-            # Bandit B608 false positive, globally skipped.
-            rows = c.execute(
-                "SELECT model_a, model_b, flip, winner_side, turns,"
-                " damage_dealt_a, damage_dealt_b,"
-                " hits_landed_a, hits_landed_b,"
-                " hits_attempted_a, hits_attempted_b,"
-                " fallback_turns_a, fallback_turns_b,"
-                " avg_distance"
-                " FROM matches WHERE " + " AND ".join(where),
-                params).fetchall()
-        # Roll up per-model
-        agg = {}
-        for r in rows:
-            r = dict(r)
-            t = int(r["turns"] or 0)
-            avg_d = float(r["avg_distance"] or 0.0)
-            flip = bool(r.get("flip"))
-            # Canvas side 'a' is model_b if flipped, else model_a.
-            # Canvas side 'b' is model_a if flipped, else model_b.
-            side_a_model = r["model_b"] if flip else r["model_a"]
-            side_b_model = r["model_a"] if flip else r["model_b"]
-
-            for side, model in (("a", side_a_model), ("b", side_b_model)):
-                m = agg.setdefault(model, {
-                    "model": model, "matches": 0, "turns": 0,
-                    "damage": 0.0, "hits_landed": 0, "hits_attempted": 0,
-                    "fallback": 0, "distance_sum": 0.0,
-                    "wins": 0, "losses": 0, "draws": 0,
-                })
-                m["matches"] += 1
-                m["turns"] += t
-                m["damage"] += float(r[f"damage_dealt_{side}"] or 0.0)
-                m["hits_landed"] += int(r[f"hits_landed_{side}"] or 0)
-                m["hits_attempted"] += int(r[f"hits_attempted_{side}"] or 0)
-                m["fallback"] += int(r[f"fallback_turns_{side}"] or 0)
-                m["distance_sum"] += avg_d
-
-            # Attribute W/L by higher damage-dealt this match (physics-authoritative)
-            # un-flipping correctly for model_a vs model_b.
-            if (r["winner_side"] or "").lower() == "draw":
-                agg[r["model_a"]]["draws"] += 1
-                agg[r["model_b"]]["draws"] += 1
-            else:
-                da = float((r["damage_dealt_b"] if flip else r["damage_dealt_a"]) or 0.0)
-                db = float((r["damage_dealt_a"] if flip else r["damage_dealt_b"]) or 0.0)
-                if da > db:
-                    agg[r["model_a"]]["wins"]   += 1
-                    agg[r["model_b"]]["losses"] += 1
-                elif db > da:
-                    agg[r["model_b"]]["wins"]   += 1
-                    agg[r["model_a"]]["losses"] += 1
-                # equal damage on a non-draw match = physics tie; count draw
-                else:
-                    agg[r["model_a"]]["draws"] += 1
-                    agg[r["model_b"]]["draws"] += 1
-        # Finalize derived metrics
-        out = []
-        for m in agg.values():
-            t = m["turns"] or 1
-            att = m["hits_attempted"] or 1
-            n = m["matches"] or 1
-            out.append({
-                "model": m["model"],
-                "matches":         m["matches"],
-                "damage_per_turn": round(m["damage"] / t, 2),
-                "hit_rate":        round(m["hits_landed"] / att, 3),
-                "fallback_rate":   round(m["fallback"] / t, 3),
-                "avg_distance":    round(m["distance_sum"] / n, 1),
-                "total_damage":    round(m["damage"], 1),
-                "hits_landed":     m["hits_landed"],
-                "hits_attempted":  m["hits_attempted"],
-                "wins":            m["wins"],
-                "losses":          m["losses"],
-                "draws":           m["draws"],
-            })
-        # Default sort: damage_per_turn desc. Frontend can re-sort.
-        out.sort(key=lambda x: -x["damage_per_turn"])
-        return out
+                              arena=None, blindfolded=None, spec_fingerprint=None, public_only=False):
+        """Same engine outcomes/population as model_stats; sorted by damage."""
+        rows = self.model_stats(sharp, weapon, mode, arena, blindfolded,
+                                spec_fingerprint, public_only)
+        return sorted(rows, key=lambda r: -(r["damage_per_turn"] or 0))
 
     def preference_pairs(self, sharp=None, weapon=None, mode=None, arena=None,
-                         blindfolded=None, tier=None):
+                         blindfolded=None, tier=None, spec_fingerprint=None, public_only=False):
         """Voted matches as `(model_a, model_b, flip, choice)` rows.
 
         This is the input to the Bradley-Terry fit (action-plan §5). It
@@ -1047,6 +894,11 @@ class LocalStorage:
         """
         with self._conn() as c:
             where, params = ["m.status='done'", "m.voted=1"], []
+            from benchmark import SPEC_FINGERPRINT
+            where.append("m.spec_fingerprint=?")
+            params.append(spec_fingerprint or SPEC_FINGERPRINT)
+            if public_only:
+                where.append("(m.blind=0 OR m.voted=1)")
             if tier in ("casual", "expert"):
                 # §6: expert and casual votes are stored separately and are
                 # never pooled silently. See docs/API.md.
@@ -1068,7 +920,7 @@ class LocalStorage:
             # we take the most recent vote for that match.
             rows = c.execute(
                 "SELECT m.model_a, m.model_b, m.flip, v.choice,"
-                "       COALESCE(m.ranking_eligible, 1) AS ranking_eligible,"
+                "       (COALESCE(m.ranking_eligible, 1) AND NOT COALESCE(m.fallback_used,0)) AS ranking_eligible,"
                 "       m.created, m.match_length"
                 " FROM matches m JOIN votes v ON v.match_id = m.id"
                 " WHERE " + " AND ".join(where) +
@@ -1083,16 +935,26 @@ class LocalStorage:
         " arena, blindfolded, benchmark_version, fallback_policy,"
         " model_used_a, model_used_b, provider_used_a, provider_used_b,"
         " fallback_used, ranking_eligible, prompt_tokens_a, prompt_tokens_b,"
-        " completion_tokens_a, completion_tokens_b, api_calls_a, api_calls_b"
+        " completion_tokens_a, completion_tokens_b, api_calls_a, api_calls_b,"
+        " usage_complete_a, usage_complete_b, physics_version, prompt_version, spec_fingerprint,"
+        " damage_dealt_a, damage_dealt_b, hits_landed_a, hits_landed_b,"
+        " hits_attempted_a, hits_attempted_b, fallback_turns_a, fallback_turns_b,"
+        " latency_ms_a, latency_ms_b, invalid_actions_a, invalid_actions_b,"
+        " winner_side, method, turns, max_turns, avg_distance, voted"
     )
 
     def quality_rows(self, sharp=None, weapon=None, mode=None, arena=None,
-                     blindfolded=None, limit=50000):
+                     blindfolded=None, limit=None, spec_fingerprint=None, public_only=False, metrics_only=False):
         """Finished match rows, provenance columns only, for data-quality
         labelling (next-step priority 2). Same five-axis filter as the
         leaderboards so the labels describe the cell being displayed."""
         with self._conn() as c:
             where, params = ["status='done'"], []
+            from benchmark import SPEC_FINGERPRINT
+            where.append("spec_fingerprint=?")
+            params.append(spec_fingerprint or SPEC_FINGERPRINT)
+            if public_only:
+                where.append("(blind=0 OR voted=1)")
             if sharp:  where.append("sharp=?");  params.append(sharp)
             if weapon: where.append("weapon=?"); params.append(weapon)
             if mode:   where.append("mode=?");   params.append(mode)
@@ -1100,7 +962,9 @@ class LocalStorage:
             if blindfolded is not None:
                 where.append("blindfolded=?")
                 params.append(int(bool(blindfolded)))
-            params.append(int(limit))
+            if metrics_only:
+                where.append("damage_dealt_a IS NOT NULL")
+            params.append(-1 if limit is None else int(limit))
             rows = c.execute(
                 "SELECT " + self.QUALITY_COLUMNS + " FROM matches WHERE "
                 + " AND ".join(where) + " ORDER BY created ASC LIMIT ?",
@@ -1108,178 +972,36 @@ class LocalStorage:
         return [dict(r) for r in rows]
 
     def model_stats(self, sharp=None, weapon=None, mode=None, arena=None,
-                    blindfolded=None):
-        """Full per-model metric table (action-plan §5).
-
-        Everything the plan asks to publish beside a rating, computed from
-        the match rows: win rate (physics), human preference rate (votes),
-        damage/turn, lethal-hit rate, survival rate, timeout rate,
-        invalid-action rate, mean latency, fallback rate, and per-model
-        win/loss/draw counts. `objective_leaderboard()` is a subset of this
-        kept for backwards compatibility with the existing UI tab.
-
-        Two rates are easy to misread, so they are defined here rather than
-        left to the reader: `hit_rate` can exceed 1.0 (contact events per
-        decision, not a probability), and `lethal_rate` counts only kills —
-        a model that wins by HP attrition has lethal_rate 0 and a high
-        win_rate, which is correct, not a bug.
-        """
+                    blindfolded=None, spec_fingerprint=None, public_only=False):
+        """Descriptive metrics over exactly the metric-bearing quality population."""
+        from model_metrics import aggregate_metrics
+        rows = self.quality_rows(sharp, weapon, mode, arena, blindfolded,
+                                 spec_fingerprint=spec_fingerprint,
+                                 public_only=public_only, metrics_only=True)
         with self._conn() as c:
-            where = ["status='done'", "damage_dealt_a IS NOT NULL"]
-            params = []
-            if sharp:  where.append("sharp=?");  params.append(sharp)
-            if weapon: where.append("weapon=?"); params.append(weapon)
-            if mode:   where.append("mode=?");   params.append(mode)
-            if arena:  where.append("arena=?");  params.append(arena)
-            if blindfolded is not None:
-                where.append("blindfolded=?")
-                params.append(int(bool(blindfolded)))
-            rows = c.execute(
-                "SELECT id, model_a, model_b, flip, winner_side, method, turns,"
-                " max_turns, damage_dealt_a, damage_dealt_b,"
-                " hits_landed_a, hits_landed_b, hits_attempted_a,"
-                " hits_attempted_b, fallback_turns_a, fallback_turns_b,"
-                " latency_ms_a, latency_ms_b, invalid_actions_a,"
-                " invalid_actions_b, fallback_used, voted,"
-                " COALESCE(ranking_eligible, 1) AS ranking_eligible"
-                " FROM matches WHERE " + " AND ".join(where),
-                params).fetchall()
-            # Votes, keyed by match id, for the preference rate.
-            votes = {}
-            try:
-                for v in c.execute(
-                        "SELECT match_id, choice FROM votes").fetchall():
-                    votes[v["match_id"]] = (v["choice"] or "").lower()
-            except Exception:
-                pass
-
-        out = {}
-        for r in rows:
-            r = dict(r)
-            t = max(1, int(r.get("turns") or 1))
-            flip = bool(r.get("flip"))
-            side_a = r["model_b"] if flip else r["model_a"]
-            side_b = r["model_a"] if flip else r["model_b"]
-            lethal = (r.get("method") or "") == "kill"
-            timeout = (r.get("method") or "").startswith("timeout")
-            for side, model in (("a", side_a), ("b", side_b)):
-                m = out.setdefault(model, {
-                    "model": model, "matches": 0, "turns": 0,
-                    "damage": 0.0, "hits_landed": 0, "hits_attempted": 0,
-                    "fallback_turns": 0, "invalid_actions": 0,
-                    "latency_sum": 0.0, "latency_max": 0.0,
-                    "lethal_hits": 0, "survived": 0, "timeouts": 0,
-                    "wins": 0, "losses": 0, "draws": 0,
-                    "preferred": 0, "voted_matches": 0,
-                    "fallback_matches": 0,
-                })
-                m["matches"] += 1
-                m["turns"] += t
-                m["damage"] += float(r.get(f"damage_dealt_{side}") or 0.0)
-                m["hits_landed"] += int(r.get(f"hits_landed_{side}") or 0)
-                m["hits_attempted"] += int(r.get(f"hits_attempted_{side}") or 0)
-                m["fallback_turns"] += int(r.get(f"fallback_turns_{side}") or 0)
-                m["invalid_actions"] += int(r.get(f"invalid_actions_{side}") or 0)
-                lat = float(r.get(f"latency_ms_{side}") or 0.0)
-                m["latency_sum"] += lat
-                m["latency_max"] = max(m["latency_max"], lat)
-                winner_side = (r.get("winner_side") or "").lower()
-                # A kill is credited to the side that landed it; survival is
-                # "did not die", which is only false for the loser of a kill.
-                if lethal and winner_side == side:
-                    m["lethal_hits"] += 1
-                if not (lethal and winner_side != side):
-                    m["survived"] += 1
-                if timeout:
-                    m["timeouts"] += 1
-                if r.get("fallback_used"):
-                    m["fallback_matches"] += 1
-                # physics result on this side
-                if winner_side == "draw":
-                    m["draws"] += 1
-                elif winner_side == side:
-                    m["wins"] += 1
-                else:
-                    m["losses"] += 1
-                # human preference (only voted, ranking-eligible matches)
-                choice = votes.get(r.get("id"))
-                if choice and r.get("ranking_eligible"):
-                    m["voted_matches"] += 1
-                    if choice == side:
-                        m["preferred"] += 1
-                    elif choice == "draw":
-                        m["preferred"] += 0.5
-
-        rows_out = []
-        for m in out.values():
-            n = m["matches"] or 1
-            turns = m["turns"] or 1
-            att = m["hits_attempted"] or 1
-            decided = (m["wins"] + m["losses"]) or 1
-            rows_out.append({
-                "model": m["model"],
-                "matches": m["matches"],
-                "wins": m["wins"], "losses": m["losses"], "draws": m["draws"],
-                "win_rate": round(m["wins"] / decided, 3),
-                "preference_rate": (round(m["preferred"] / m["voted_matches"], 3)
-                                    if m["voted_matches"] else None),
-                "voted_matches": m["voted_matches"],
-                "damage_per_turn": round(m["damage"] / turns, 2),
-                "hit_rate": round(m["hits_landed"] / att, 3),
-                "lethal_rate": round(m["lethal_hits"] / n, 3),
-                "survival_rate": round(m["survived"] / n, 3),
-                "timeout_rate": round(m["timeouts"] / n, 3),
-                "invalid_action_rate": round(m["invalid_actions"] / turns, 3),
-                "fallback_rate": round(m["fallback_turns"] / turns, 3),
-                "fallback_match_rate": round(m["fallback_matches"] / n, 3),
-                "latency_ms_mean": round(m["latency_sum"] / n, 1),
-                "latency_ms_max": round(m["latency_max"], 1),
-                "hits_landed": m["hits_landed"],
-                "hits_attempted": m["hits_attempted"],
-            })
-        rows_out.sort(key=lambda x: -(x["win_rate"] or 0))
-        return rows_out
+            votes = {v["match_id"]: v["choice"] for v in c.execute(
+                "SELECT match_id, choice FROM votes ORDER BY created, id")}
+        return aggregate_metrics(rows, votes)
 
     def leaderboard(self, sharp=None, weapon=None, mode=None, arena=None,
-                    blindfolded=None):
-        """Leaderboard filter. Any of (sharp, weapon, mode, arena,
-        blindfolded) can be None to skip that dimension. When ALL five
-        are None the query aggregates across every cell per-model
-        (historic 'overall' view).
-
-        Tier-S #3: blindfolded added as 5th eval axis. The blindfolded
-        variant strips derived spatial booleans from state — it's a
-        different question the model is answering, so its Elo is not
-        comparable to normal-mode Elo. Segmenting keeps the leaderboard
-        honest.
-
-        `blindfolded` filter accepts True/False/None (Python) or 1/0/None
-        (int). We coerce to int here so callers can pass either shape."""
+                    blindfolded=None, spec_fingerprint=None, pooled=False):
+        """Only one spec fingerprint per response; legacy aggregates are opt-in."""
+        from benchmark import SPEC_FINGERPRINT
+        fp = spec_fingerprint or SPEC_FINGERPRINT
+        where, params = ['spec_fingerprint=?'], [fp]
+        filters = (('sharp',sharp),('weapon',weapon),('mode',mode),('arena',arena),
+                   ('blindfolded',None if blindfolded is None else int(blindfolded)))
+        for key, value in filters:
+            if value is not None:
+                where.append(key+'=?'); params.append(value)
         with self._conn() as c:
-            where, params = [], []
-            if sharp:
-                where.append("sharp=?"); params.append(sharp)
-            if weapon:
-                where.append("weapon=?"); params.append(weapon)
-            if mode:
-                where.append("mode=?"); params.append(mode)
-            if arena:
-                where.append("arena=?"); params.append(arena)
-            if blindfolded is not None:
-                where.append("blindfolded=?"); params.append(int(bool(blindfolded)))
-            if where:
-                # 'where' only ever contains hardcoded strings; user values
-                # flow through `params`. Bandit B608 false positive, skipped
-                # globally in .bandit.
-                rows = c.execute(
-                    "SELECT * FROM elo WHERE " + " AND ".join(where) +
-                    " ORDER BY rating DESC", params).fetchall()
+            if not pooled:
+                rows = c.execute('SELECT * FROM elo WHERE '+' AND '.join(where)+
+                                 ' ORDER BY rating DESC',params).fetchall()
             else:
-                rows = c.execute(
-                    "SELECT model, 'ALL' as sharp, 'ALL' as weapon,"
-                    " 'ALL' as mode, 'ALL' as arena, 0 as blindfolded,"
-                    " AVG(rating) as rating,"
-                    " SUM(wins) as wins, SUM(losses) as losses,"
-                    " SUM(draws) as draws FROM elo GROUP BY model"
-                    " ORDER BY rating DESC").fetchall()
+                rows = c.execute("SELECT model,'ALL' AS sharp,'ALL' AS weapon,"
+                                 "'ALL' AS mode,'ALL' AS arena,'mixed' AS blindfolded,1 AS pooled,"
+                                 "spec_fingerprint,AVG(rating) AS rating,SUM(wins) AS wins,"
+                                 "SUM(losses) AS losses,SUM(draws) AS draws FROM elo WHERE " +
+                                 ' AND '.join(where)+' GROUP BY model ORDER BY rating DESC',params).fetchall()
         return [dict(r) for r in rows]

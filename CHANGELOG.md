@@ -12,13 +12,33 @@ cross-version leaderboard comparison, regardless of the API version.
 > [TIMELINE.md](./TIMELINE.md), which is the authoritative narrative of what
 > shipped and why. This file starts at the point the frozen spec landed.
 
-## [Unreleased] — benchmark spec v1.0 (fingerprint `09de66effd02` under prompt v2; `029281ed627a` under prompt v1)
+## Working branch — benchmark spec 1.2 (not deployed)
+
+- Integrated main `b19db568`: retained runtime/workers/prompts extraction,
+  balance deduplication, pytest collection guard and Vitest vote regressions.
+  Added 23 refactor integration checks; fresh full suite: 371 passed with
+  PostgreSQL, plus 11 frontend unit and 6 browser tests. See `MERGE_READINESS.md`.
+
+- All-policy fallback exclusion at vote transactions; strict default;
+  fingerprint `b0efa5eaafab`, isolated from previous rating pools.
+- Unknown-provenance labels, per-cell version/evidence joins, explicit-only
+  pooled Elo, shared backend metrics, contact/latency/self-play/uncertainty
+  fixes, neutral loading HTML and explicit metric support/truncation states.
+- Historical balance inference withdrawn; API loads the bundled reference.
+- Build SHA endpoints, container/reference CI gate, storage Protocol and
+  local-only browser guard. Next 16.5.1 dependency tree audits cleanly.
+- Local verification: 324 Python tests including real PostgreSQL; 6 browser
+  tests. See `AUDIT_FOLLOWUP.md` for complete evidence and limitations.
+
+
+## Historical main-branch changes — benchmark spec v1.0 (fingerprint `09de66effd02` under prompt v2; `029281ed627a` under prompt v1)
 
 ### Fixed — balance statistics were pseudo-replicated, engine was unpinned (2026-11-07)
 
-No benchmark-spec change: `BENCHMARK_VERSION` / `PHYSICS_VERSION` /
-`PROMPT_VERSION` and the fingerprint (`09de66effd02`) are unchanged, so
-existing ratings remain comparable.
+Historical upstream fix, retained for provenance: that main-branch revision
+kept spec 1.0 / prompt v2 / Pymunk 7.3.0 (`09de66effd02`). The working
+branch above intentionally supersedes that pin with spec 1.2 / Pymunk 7.3.1;
+legacy ratings must not be pooled into its current-spec leaderboard.
 
 - **`pymunk` is now pinned to `7.3.0`.** `physics_spec()` publishes
   `engine_version` and the spec fingerprint hashes it, so the engine is part

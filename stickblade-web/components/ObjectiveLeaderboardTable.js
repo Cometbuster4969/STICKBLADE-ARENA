@@ -19,13 +19,13 @@ import { useState } from "react";
 import { EvidenceChip } from "@/components/DataQuality";
 
 const COLUMNS = [
-  { key: "matches",         label: "N",     help: "Total completed matches (both sides)" },
+  { key: "matches",         label: "N",     help: "Distinct completed fights; self-play counts once" },
   { key: "damage_per_turn", label: "Dmg/turn", help: "Total damage dealt divided by total turns played" },
-  { key: "hit_rate",        label: "Hits/atk",
+  { key: "contacts_per_decision",        label: "Contacts/decision",
     help: "Hit events per attack turn. Can exceed 1.0 for multi-hit weapons (flail spike-passes, sword grazes that also connect). Defensive actions (guard/ready) excluded from denominator." },
   { key: "fallback_rate",   label: "Fallback %", help: "Turns where LLM timed out or returned bad JSON. Lower = better." },
   { key: "avg_distance",    label: "Avg dist", help: "Mean torso-torso distance across match (px). Roughly: aggressive vs kite-y." },
-  { key: "wins",            label: "W",     help: "Match wins (by damage-dealt, physics-authoritative)" },
+  { key: "wins",            label: "W",     help: "Match wins from the engine winner_side, not inferred from damage" },
   { key: "losses",          label: "L",     help: "Match losses" },
 ];
 

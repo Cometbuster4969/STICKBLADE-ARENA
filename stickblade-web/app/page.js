@@ -110,7 +110,8 @@ export default function Home() {
   const [replay, setReplay] = useState(null);
   const [voteChoice, setVoteChoice] = useState(null);
   const [voteResult, setVoteResult] = useState(null);
-  const [leaderboard, setLeaderboard] = useState([]);
+  const [leaderboard, setLeaderboard] = useState(null);
+  const [leaderboardError, setLeaderboardError] = useState(false);
   // Evidence level of the sidebar cell (scripted-only / insufficient /
   // real) — the compact table carries per-row chips, this is the banner.
   const [quality, setQuality] = useState(null);
@@ -119,7 +120,7 @@ export default function Home() {
   // they decide whether a result is comparable with anything else, and
   // they travel in the match's provenance record.
   const [matchLength, setMatchLength] = useState("standard");
-  const [fallbackPolicy, setFallbackPolicy] = useState("operational");
+  const [fallbackPolicy, setFallbackPolicy] = useState("strict");
   const [seed, setSeed] = useState("");
   // §8: replay integrity audit for the match just watched.
   const [integrity, setIntegrity] = useState(null);
@@ -155,16 +156,20 @@ export default function Home() {
   );
 
   useEffect(() => {
+    let active = true;
+    setLeaderboard(null); setLeaderboardError(false);
     const [sh, wp, md, ar, bf] = filterKey.split("|");
     getLeaderboard(sh, wp, md, ar, bf === "true")
-      .then(setLeaderboard).catch(() => setLeaderboard([]));
+      .then((rs) => active && setLeaderboard(rs))
+      .catch(() => active && setLeaderboardError(true));
     getLeaderboardObjective(sh, wp, md, ar, bf === "true")
-      .then((rows) => setObjective(Object.fromEntries(
+      .then((rows) => active && setObjective(Object.fromEntries(
         (rows || []).map((r) => [r.model, r]))))
-      .catch(() => setObjective({}));
+      .catch(() => active && setObjective({}));
     getDataQuality(sh, wp, md, ar, bf === "true")
-      .then((d) => setQuality(d?.summary || null))
-      .catch(() => setQuality(null));
+      .then((d) => active && setQuality(d?.summary || null))
+      .catch(() => active && setQuality(null));
+    return () => { active = false; };
   }, [filterKey]);
 
   const pickWeapon = (w) => {
@@ -300,10 +305,10 @@ export default function Home() {
     try {
       const res = await postVote(matchId, choice, extra || {});
       setVoteResult(res);
+      getReplay(matchId).then(setReplay).catch(() => {});
 
       if (prediction) {
-        const engineWinner = replay?.meta?.winner?.startsWith("Fighter A") ? "a"
-          : replay?.meta?.winner?.startsWith("Fighter B") ? "b" : "draw";
+        const engineWinner = res.engine_winner_side;
         const correct = prediction === engineWinner;
         setLastPredWasCorrect(correct);
         const newCur = correct ? streak.cur + 1 : 0;
@@ -497,7 +502,7 @@ export default function Home() {
               <div className="lbl" id="fb-legend">Fallback policy</div>
               <div className="cards" role="radiogroup" aria-labelledby="fb-legend">
                 {[["strict", "Strict", "Any scripted fallback turn ⇒ the match is unranked"],
-                  ["operational", "Operational", "Fallback turns are counted and disclosed, match still ranks"],
+                  ["operational", "Operational", "Continue for viewing; any fallback excludes the match from ratings"],
                   ["demo", "Demo", "Never ranked — for demonstrations"]].map(
                   ([id, name, desc]) => (
                   <button key={id} type="button" className="card" role="radio"
@@ -659,7 +664,7 @@ export default function Home() {
         {quality && quality.evidence_level !== "real" && (
           <DataQualityBanner summary={quality} cell={filterSummary} />
         )}
-        <LeaderboardTable
+        {leaderboardError ? <div role="status">Ratings temporarily unavailable.</div> : <LeaderboardTable
           rows={leaderboard}
           objective={objective}
           compact
@@ -669,7 +674,7 @@ export default function Home() {
               Start a duel
             </button>
           }
-        />
+        />}
         <a className="btn btn-sm btn-ghost" href="/leaderboard"
            style={{ alignSelf: "flex-start", textDecoration: "none" }}>
           Full leaderboard & filters →

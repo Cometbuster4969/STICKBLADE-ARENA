@@ -2,13 +2,13 @@
 
 > Stickblade Arena — a physics-grounded, competitive-agent benchmark for large language models.
 
-**Status:** working draft (2026-07-30). This document is the canonical description of *what* we measure, *how* we measure it, and *why* the design choices are what they are. It is written to survive a peer-review round; every claim links to `file:line` or an external citation. Anchor grades (`Codebase 8.4 · Security 8.7 · Research 8.2`) are tracked in `TIMELINE.md:16`.
+**Status:** working draft; evidence corrected 2026-11-01. Historical self-ratings below are not current independent validation. This document is the canonical description of *what* we measure, *how* we measure it, and *why* the design choices are what they are. It is written to survive a peer-review round; every claim links to `file:line` or an external citation. Anchor grades (`Codebase 8.4 · Security 8.7 · Research 8.2`) are tracked in `TIMELINE.md:16`.
 
 ---
 
 ## 0. TL;DR
 
-Two large language models are embodied as stickman agents in a 2D `pymunk` physics arena. Each turn they receive a JSON world state and return a JSON action, which is resolved through rigid-body physics. A human then watches the resulting replay **blind** (both fighters labeled A / B) and votes which side "fought smarter." The vote fires an Elo update; only *after* the vote does the frontend reveal which model was which. Ratings are keyed on six dimensions: `(model, sharp_zone_on, weapon, mode, arena, blindfolded)`.
+Two large language models are embodied as stickman agents in a 2D `pymunk` physics arena. Each turn they receive a JSON world state and return a JSON action, which is resolved through rigid-body physics. A human then watches the resulting replay **blind** (both fighters labeled A / B) and votes which side "fought smarter." The vote fires an Elo update; only *after* the vote does the frontend reveal which model was which. Ratings under benchmark spec **1.2** are keyed on seven dimensions: `(model, sharp_zone_on, weapon, mode, arena, blindfolded, spec_fingerprint)`. Legacy aggregates are retained as `legacy-unversioned`, not attributed to this spec.
 
 We report two parallel leaderboards:
 
@@ -218,7 +218,7 @@ Parallel to human-vote Elo, `/api/leaderboard/objective` (`stickblade/server.py:
 |---|---|
 | `wins / losses / draws` | Outcome tally per side |
 | `damage_per_turn` | Total damage dealt / turns taken |
-| `hit_rate` | Hits landed / hits attempted (can exceed 1.0 for multi-hit weapons like flail — rendered as raw decimal, column labeled "Hits/atk"; see hotfix commit `2beebbc`) |
+| `contacts_per_decision` (`hit_rate` deprecated alias) | Hits landed / hits attempted (can exceed 1.0 for multi-hit weapons like flail — rendered as raw decimal, column labeled "Hits/atk"; see hotfix commit `2beebbc`) |
 | `fallback_rate` | Fraction of turns where the primary brain failed and the loop fell back to a buddy pool |
 | `avg_distance` | Mean inter-agent distance across the match |
 
@@ -229,30 +229,22 @@ The reason for two leaderboards is that they answer different questions:
 
 The gap between them is the benchmark's most interesting signal. For example, in bow matches humans reward "smart waiting for cooldown" that does not show up in raw damage. Formal cross-benchmark correlation analysis is Tier-B work (see `TIMELINE.md` — cross-benchmark correlation study).
 
-### 4.1 Empirical status (updated 2026-08-13)
+### 4.1 Empirical status (corrected 2026-11-01)
 
-The cross-benchmark correlation study was first executed on the 2026-08-04 snapshot and re-executed on 2026-08-13 after the [Tier-A #4 frozen 100-matchup eval pack](../research/frozen_pack_v1.yaml) completed. Full report in `research/cross_benchmark_correlation_report_2026-08-04.md`.
+The original 2026-08-04 snapshots are checked in and the original-only analysis
+can be rerun with the hashed research environment. **The frozen-pack results
+CSV is missing.** Earlier 100-match post-pack completion, cost, sample-size
+and correlation claims therefore cannot be independently reproduced and are
+withdrawn as current evidence. The historical report retains them with a
+prominent warning, not as accepted findings.
 
-**Post-pack result: 14 models cross the joint filter of `perceived_n ≥ 5 AND matches ≥ 5`** (up from 2 pre-pack). No correlation reaches p < 0.05:
-
-| Population | ρ (Elo vs win-rate) | ρ (Elo vs dmg/turn) | ρ (Elo vs hit-rate) |
-|---|---|---|---|
-| All (n=14) | +0.099 (p=.74) | −0.285 (p=.32) | −0.372 (p=.19) |
-| LLMs only (n=13) | +0.148 (p=.63) | −0.219 (p=.47) | −0.263 (p=.39) |
-
-All 95% bootstrap CIs span zero. This is a null result — but a *scientifically informative* null. What it tells us:
-
-1. **Perceived-Elo and objective win-rate are NOT tightly correlated** (ρ near zero, wide CI). If they were (ρ > 0.85), the two leaderboards would be redundant and one should be collapsed. They aren't — publishing both is empirically justified.
-
-2. **A weakly negative trend on damage_per_turn is worth flagging as a hypothesis** (ρ=−0.29, LLMs-only ρ=−0.22, not significant): consistent with the reading that humans reward tactical patience over aggression. Not a finding — the CI includes zero.
-
-3. **The bottleneck is not matches, it's votes.** The frozen pack fattened `objective_n` (median 2 → 36) but `perceived_n` remained the limiting factor. 11 of 14 filtered models still have `perceived_n < 20`, so Elo hasn't converged past the 1000-baseline prior enough to produce signal above noise.
-
-**What unblocks a defensible ρ:** more human votes. Ranked by ROI: (a) marketing push to drive site traffic, (b) opt-in multi-vote per match (Tier-B roadmap — also unlocks inter-rater κ as a separate publishable finding), (c) NOT a bigger frozen pack (would strengthen per-weapon analysis but doesn't help ρ).
-
-**What we deliberately did NOT do:** loosen the joint filter to `perceived_n ≥ 3` (would pump n=14 to n=25 but trade rigor for headline number — an AGENTS.md §0.5 anti-sycophancy trap). Cherry-picking the most positive of the twelve reported correlations to headline (same trap). Bumping Elo K-factor retroactively (breaks Elo comparability across `prompt_version`).
-
-Publishing this refined null finding openly is consistent with §0.5: the frozen pack was hypothesized to move Research 8.2 → 8.4 conditional on a defensible headline ρ; the ρ isn't there, so the grade doesn't move. What the pack DID deliver: (a) killed the fabricated "ρ ≈ 0.71" claim permanently, (b) established the exact statistical threshold that must be crossed to publish a real number, (c) shipped reproducible tooling (`tools/run_frozen_pack.py` + `research/cross_benchmark_correlation.py`) that will produce the right answer when the vote-count bottleneck resolves.
+A non-significant correlation with a wide interval is not evidence of zero
+correlation, independent constructs, or benchmark validity. No research grade
+is raised on that basis. Prospective provider-backed calibration, independent
+human ratings/inter-rater agreement, uncertainty reporting and a versioned
+release are still required. Scripted dry runs validate infrastructure only.
+See [research/VALIDATION_STATUS.md](research/VALIDATION_STATUS.md) for exact
+commands, remaining gates and the distinction between archived and current data.
 
 ---
 
@@ -297,11 +289,12 @@ Honest limitations, in decreasing order of severity:
 
 1. **Self-selected voter pool.** Site visitors are not a calibrated expert panel. Vote noise is empirically small (Wilson CIs converge fast on high-traffic model pairs) but selection bias remains unmeasurable without a calibration study.
 2. **Single-vote-per-match.** We have no inter-rater agreement (Cohen's / Fleiss's κ) because a match can only be voted on once. This is a schema decision, not a technical block; adding a random-sample multi-vote track is planned (`TIMELINE.md` Tier-B, article-driven addition).
-3. **Pseudo-replication in scripted batches.** Scripted bots are deterministic, so a new seed usually replays the *same* fight: the published 24-row balance sweep contained only 15–23 distinct fights per weapon. Treating those rows as independent trials narrowed every interval by roughly √k and produced the overstated "side B wins 81%" flail figure. Intervals are now computed on distinct fights only (`tools/weapon_balance.py::fight_signature`) and the report prints rows and distinct fights side by side. This affects balance measurement, not rated matches.
-4. **Engine version is part of the benchmark identity.** `physics_spec()` publishes `engine_version` and the fingerprint hashes it, so the physics engine is pinned exactly (`pymunk==7.3.0`). That pin is a methodological requirement, not dependency hygiene: `pymunk>=7.0` resolved to 7.3.1 in a fresh environment and silently changed the fingerprint from `09de66effd02` to `0330fdac94ab`, which by this project's own rule makes old and new matches incomparable. `tests/test_benchmark_spec.py::test_engine_version_is_pinned_in_requirements` enforces the pin.
-5. **Prompt drift.** `PROMPT_VERSION = 2`; historical Elo is not directly comparable across prompt versions. Dataset consumers must filter by `prompt_version`.
-6. **Provider heterogeneity.** Fast providers (Groq, Cerebras) win time-pressure fights over slow ones (OpenRouter free-tier, o1-family). We do not currently normalize for this and it likely inflates fast-provider Elo. Splitting `fallback_rate` into `garbage_output_rate` vs `timeout_rate` is planned to at least *measure* the effect.
-7. **No adversarial / red-team layer.** Both source guides [\[1\]](#refs) [\[2\]](#refs) flag adversarial testing as necessary; Stickblade does not currently attempt prompt injection or jailbreak eval. Out of scope for competitive-play rating.
+3. **Non-determinism.** Provider outputs cannot be regenerated from a seed. Pinned scripted matches and new recorded-action logs with thinking-phase step counts have deterministic reconstruction tests. The API integrity badge checks structure only; legacy logs without timing are not established as reconstructible.
+4. **Pseudo-replication in scripted batches.** Scripted bots are deterministic, so a new seed usually replays the *same* fight: the published 24-row balance sweep contained only 15–23 distinct fights per weapon. Treating those rows as independent trials narrowed every interval by roughly √k and produced the overstated "side B wins 81%" flail figure. Intervals are now computed on distinct fights only (`tools/weapon_balance.py::fight_signature`) and the report prints rows and distinct fights side by side. This affects balance measurement, not rated matches.
+5. **Engine version is part of the benchmark identity.** `physics_spec()` publishes `engine_version` and the fingerprint hashes it, so the physics engine is pinned exactly (`pymunk==7.3.1`) under the intentional spec 1.2 cutover (`b0efa5eaafab`); older rating pools remain separate. That pin is a methodological requirement, not dependency hygiene: `pymunk>=7.0` resolved to 7.3.1 in a fresh environment and silently changed the fingerprint from `09de66effd02` to `0330fdac94ab`, which by this project's own rule makes old and new matches incomparable. `tests/test_benchmark_spec.py::test_engine_version_is_pinned_in_requirements` enforces the pin.
+6. **Prompt drift.** `PROMPT_VERSION = 2`; historical Elo is not directly comparable across prompt versions. Dataset consumers must filter by `prompt_version`.
+7. **Provider heterogeneity.** Fast providers (Groq, Cerebras) win time-pressure fights over slow ones (OpenRouter free-tier, o1-family). We do not currently normalize for this and it likely inflates fast-provider Elo. Splitting `fallback_rate` into `garbage_output_rate` vs `timeout_rate` is planned to at least *measure* the effect.
+8. **No adversarial / red-team layer.** Both source guides [\[1\]](#refs) [\[2\]](#refs) flag adversarial testing as necessary; Stickblade does not currently attempt prompt injection or jailbreak eval. Out of scope for competitive-play rating.
 
 ---
 

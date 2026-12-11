@@ -12,11 +12,17 @@ All knobs are env vars (defaults in parentheses):
                                  default only ':free' / 'mock:' customs allowed
 """
 import os
+import hmac
+import ipaddress
 import threading
 import time
 from collections import defaultdict, deque
 
 from fastapi import HTTPException, Request
+
+# Single-process admission is serialized with enqueue; workers are in-memory
+# and deployment must run exactly one application worker per instance.
+CREATION_LOCK = threading.RLock()
 
 
 def _int_env(name, default):
@@ -47,19 +53,22 @@ class SlidingWindow:
         self.lock = threading.Lock()
         self._last_prune = time.time()
 
-    def allow(self, key):
+    def allow(self, key, cost=1):
         now = time.time()
         with self.lock:
             q = self.hits[key]
             while q and q[0] <= now - self.window:
                 q.popleft()
-            if len(q) >= self.limit:
-                return False, int(q[0] + self.window - now) + 1
-            q.append(now)
+            if cost < 1 or len(q) + cost > self.limit:
+                return False, int(q[0] + self.window - now) + 1 if q else int(self.window)
+            q.extend([now] * cost)
             if now - self._last_prune > 600:        # prune dead IPs
                 self._last_prune = now
-                for k in [k for k, v in self.hits.items() if not v]:
-                    del self.hits[k]
+                for k, old in list(self.hits.items()):
+                    while old and old[0] <= now - self.window:
+                        old.popleft()
+                    if not old:
+                        del self.hits[k]
             return True, 0
 
 
@@ -70,39 +79,41 @@ _daily_rl = SlidingWindow(MAX_MATCHES_PER_DAY, 86400)
 
 
 def is_admin(request: Request) -> bool:
-    return bool(ADMIN_TOKEN) and \
-        request.headers.get("x-admin-token", "") == ADMIN_TOKEN
+    return bool(request and ADMIN_TOKEN) and hmac.compare_digest(
+        request.headers.get("x-admin-token", "").encode(), ADMIN_TOKEN.encode())
+
+
+def require_admin(request: Request):
+    if not is_admin(request):
+        raise HTTPException(403, "administrator access required")
 
 
 def client_ip(request: Request) -> str:
-    """Real client IP behind HF Spaces / Render / Vercel proxies.
+    """Socket peer by default; accept only a configured header from trusted CIDRs.
 
-    Trust order (most specific first):
-      1. x-real-ip                  — set by HF Spaces edge, not user-writable
-      2. cf-connecting-ip           — Cloudflare (if we ever front with it)
-      3. fly-client-ip              — Fly.io
-      4. x-forwarded-for FIRST hop  — ONLY when TRUST_XFF=1 is set in env.
-         Otherwise ignore XFF entirely, because it's trivially spoofable
-         when the app is reached directly (e.g. local dev, bare VPS, or
-         if an operator ever exposes port 7860 without a proxy). Setting
-         a fresh XFF per request would defeat RL_MATCHES_PER_HOUR /
-         MAX_MATCHES_PER_DAY, which exist specifically to cap LLM spend.
-      5. request.client.host        — direct socket peer (last resort)
-
-    HF Spaces sets x-real-ip on its edge, so on the production deployment
-    #1 will always win and XFF is never consulted. TRUST_XFF is an opt-in
-    escape hatch for operators who front this with their own trusted
-    reverse proxy that sets XFF correctly.
+    TRUSTED_PROXY_CIDRS and TRUSTED_IP_HEADER must BOTH be configured.
+    A header name is not authentication. TRUST_XFF alone is no longer sufficient.
     """
-    for hdr in ("x-real-ip", "cf-connecting-ip", "fly-client-ip"):
-        v = request.headers.get(hdr)
-        if v:
-            return v.split(",")[0].strip()
-    if os.environ.get("TRUST_XFF", "").strip() in ("1", "true", "yes"):
-        fwd = request.headers.get("x-forwarded-for")
-        if fwd:
-            return fwd.split(",")[0].strip()
-    return request.client.host if request.client else "unknown"
+    peer = request.client.host if request.client else "unknown"
+    header = os.environ.get("TRUSTED_IP_HEADER", "").lower()
+    try:
+        networks = [ipaddress.ip_network(n.strip()) for n in
+                    os.environ.get("TRUSTED_PROXY_CIDRS", "").split(",") if n.strip()]
+        trusted = any(ipaddress.ip_address(peer) in n for n in networks)
+        value = request.headers.get(header, "") if header else ""
+        if trusted and value:
+            if header == "x-forwarded-for":
+                # Walk from the authenticated socket toward the client;
+                # never trust an attacker-supplied leftmost XFF element.
+                chain = [ipaddress.ip_address(v.strip()) for v in value.split(",")]
+                for address in reversed(chain):
+                    if not any(address in network for network in networks):
+                        return str(address)
+                return str(chain[0])
+            return str(ipaddress.ip_address(value.strip()))
+    except ValueError:
+        pass
+    return peer
 
 
 def check_request(request: Request):
@@ -113,22 +124,30 @@ def check_request(request: Request):
         raise HTTPException(429, f"too many requests; retry in {retry}s")
 
 
-def check_match_allowed(request: Request, queue_size: int):
+def check_match_allowed(request: Request, queue_size: int, cost=1, tournament_queue=0):
+    if tournament_queue >= _int_env("MAX_TOURNAMENT_QUEUE", 2):
+        raise HTTPException(503, "tournament queue is full")
     if is_admin(request):
-        if queue_size >= MAX_QUEUE:
+        if queue_size + cost + tournament_queue * 7 > MAX_QUEUE:
             raise HTTPException(503, "arena is busy — try again in a minute")
         return
     ip = client_ip(request)
-    if queue_size >= MAX_QUEUE:
+    if queue_size + cost + tournament_queue * 7 > MAX_QUEUE:
         raise HTTPException(503, "arena is busy — try again in a minute")
-    ok, retry = _daily_rl.allow("__global__")
-    if not ok:
-        raise HTTPException(429, "daily match budget reached — back tomorrow")
-    ok, retry = _match_rl.allow(ip)
-    if not ok:
-        raise HTTPException(
-            429, f"match limit reached ({RL_MATCHES_PER_HOUR}/hour); "
-                 f"retry in {retry}s")
+    # Reserve BOTH quotas, or neither. A per-IP denial must not burn the
+    # global budget (which otherwise lets one client deny service to all).
+    with CREATION_LOCK, _daily_rl.lock, _match_rl.lock:
+        now = time.time()
+        buckets = ((_daily_rl, "__global__"), (_match_rl, ip))
+        for limiter, key in buckets:
+            q = limiter.hits[key]
+            while q and q[0] <= now - limiter.window:
+                q.popleft()
+            if cost < 1 or len(q) + cost > limiter.limit:
+                detail = "daily match budget reached" if limiter is _daily_rl else "match limit reached"
+                raise HTTPException(429, detail)
+        for limiter, key in buckets:
+            limiter.hits[key].extend([now] * cost)
 
 
 def check_vote_allowed(request: Request):
