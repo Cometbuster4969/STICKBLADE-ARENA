@@ -1,4 +1,7 @@
 pygame==2.6.1
+# Spec 1.2 intentionally pins 7.3.1 and isolates its rating pool.
+# Legacy main used 7.3.0 / 09de66effd02; do not relabel those matches.
+# Install the hashed transitive requirements.lock in CI and containers.
 pymunk==7.3.1
 # Web arena backend:
 fastapi==0.162.0
