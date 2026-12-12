@@ -1,61 +1,75 @@
-# STICKBLADE ARENA — Web Frontend (Next.js)
+# STICKBLADE ARENA — Web frontend
 
-The polished, Vercel-ready frontend for the Stickblade Arena backend
-(`../stickblade/server.py`).
-
-## Pages
-
-| Route | What |
-|---|---|
-| `/` | Fight page — model dropdowns (+ custom OpenRouter id), sharp-zone picker, canvas replay player, blind voting, mini leaderboard, shareable replay link |
-| `/leaderboard` | Full Elo boards with per-weapon tabs: Fencers (tip), Sabreurs (edge), Tricksters (back edge), Brawlers (pommel) |
-| `/history` | Recent duels — anonymous until voted, ▶ watch links |
-| `/replay?id=…` | Shareable replay page with voting (the viral loop) |
+Next.js 16 / React 19 interface for the [Python backend](../stickblade/README.md).
+Use **Node 22.22.2+ (22.x) or Node 24.x**, matching `package.json`.
 
 ## Run locally
 
-```bash
-# 1. start the backend
-cd ../stickblade && uvicorn server:app --port 8000
+Install and start the backend using the [root quickstart](../README.md#quickstart).
+In a second terminal, starting from the repository root:
 
-# 2. start the frontend
+```bash
+cd stickblade-web
 npm ci
-npm run dev          # http://localhost:3000
+BACKEND_ORIGIN=http://127.0.0.1:8000 npm run dev
 ```
 
-`NEXT_PUBLIC_API_BASE` defaults to empty: the browser uses same-origin `/api/*`.
-The Next server proxies to `BACKEND_ORIGIN` (dev default: `http://127.0.0.1:8000`).
-Node 22.14+ or Node 24 LTS is required (Next 16). Run `npm test`, `npm run check:player`, and
-`npm run build`. For browser regression, install the Python backend and run
-`npx playwright install chromium`, build with `BACKEND_ORIGIN=http://127.0.0.1:8000`,
-then `npm run test:e2e`. Tests launch disposable backend/frontend servers; no
-provider keys are used. Do not have other processes occupying ports 8000/3000.
+Open `http://localhost:3000`. Leave `NEXT_PUBLIC_API_BASE` unset: the browser
+uses same-origin `/api/*`, proxied by Next.js to `BACKEND_ORIGIN`. Browser-facing
+`localhost` URLs would point at the visitor's machine, not the hosted backend.
 
-## Deploy to Vercel (free)
+## Main routes
 
-1. Push this folder to a GitHub repo (or import directly).
-2. vercel.com → New Project → import the repo.
-3. Set one env var:
-   `NEXT_PUBLIC_API_BASE = https://<your-space>.hf.space`
-4. Deploy. Optionally lock the backend down with
-   `CORS_ORIGINS=https://your-app.vercel.app` on the Space.
+| Route | Purpose |
+|---|---|
+| `/` | Match setup, live progress, replay and blind voting |
+| `/leaderboard` | Ratings with evaluation-cell filters and evidence context |
+| `/history` | Recent matches |
+| `/replay?id=…` | Shareable replay and voting |
+| `/tournament` | Tournament brackets |
+| `/status`, `/dashboard` | Operational metrics |
+| `/methodology`, `/research`, `/limitations`, `/trust`, `/reproducibility`, `/data` | Methods, evidence and data access |
 
-## Notes
+Reveal is global per match: once its first vote is accepted, identities are
+visible to everyone. Scripted/fallback evidence must not be mistaken for
+real-provider model validation.
 
-- `public/player.js` is copied from `../stickblade/player.js` — if you change
-  the player, copy it again (single source of truth is the backend repo).
-- The canvas player is plain vanilla JS wrapped in a React component
-  (`components/ReplayPlayer.js`) — no rendering libraries needed.
+## Tests and production build
 
-
-### Local-only production browser regression
+From this directory:
 
 ```bash
+npm test                         # 5 interval + 6 component tests at merge 6ddf1ca
+npm run check:player
+npm run build
+```
+
+For the production browser suite, install the backend Python dependencies
+in the root `.venv`, then:
+
+```bash
+npx playwright install --with-deps chromium
 BACKEND_ORIGIN=http://127.0.0.1:8000 npm run build
 PYTHON=../.venv/bin/python npm run test:e2e
 ```
 
-The Playwright configuration refuses builds pointing API rewrites at a public
-backend. It starts disposable local frontend/backend servers itself; ports
-3000/8000 must be free. Current evidence is in `../AUDIT_FOLLOWUP.md`, not a
-claim that production is running the branch.
+Playwright starts disposable backend/frontend servers. Stop your development
+servers first: ports 3000/8000 must be free. The configuration refuses builds
+whose API rewrite targets a public backend. No provider keys are required.
+
+## Deploy to Vercel
+
+Import this repository and set the project root directory to `stickblade-web`.
+Set **`BACKEND_ORIGIN=https://<your-backend-host>`** in the build environment,
+leave `NEXT_PUBLIC_API_BASE` unset, then build/deploy. Rewrites are generated
+at build time, so changing the backend target requires a rebuild.
+
+See [deployment guidance](../docs/DEPLOYMENT.md) for storage migration and
+post-deployment checks. A green preview does not prove the production
+backend/database has been upgraded.
+
+## Replay player
+
+`public/player.js` is the frontend copy of `../stickblade/player.js`. Keep
+both in sync after player changes; `components/ReplayPlayer.js` wraps the
+plain JavaScript canvas renderer. Run `npm run check:player` after edits.

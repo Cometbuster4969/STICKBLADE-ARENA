@@ -13,7 +13,11 @@ audit against the review's criteria).
 
 The dry run validates the pipeline (side balance 0, seeds unique, 96/96
 provider + model identified, 0 silent fallbacks, failed rows retained).
-It says nothing about any model. **No real-provider batch has been run
-yet**: it needs `OPENROUTER_API_KEY` / `GROQ_API_KEY` on the backend, and
+It says nothing about any model. **No real-provider batch is evidenced by this directory**: it needs `OPENROUTER_API_KEY` / `GROQ_API_KEY` on the backend, and
 the sandbox that produced the dry run had neither. When one runs, add it
 here, keep the dry run, and update `research/reports/`.
+
+These are historical artifacts, not a spec 1.2 acceptance result. Check each
+plan/result fingerprint before comparisons; rerunning the pipeline does not
+upgrade old rows to the current protocol. Current research limitations are
+tracked in [VALIDATION_STATUS.md](../VALIDATION_STATUS.md).

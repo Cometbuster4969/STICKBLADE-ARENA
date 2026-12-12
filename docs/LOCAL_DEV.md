@@ -1,9 +1,9 @@
 # Local development guide
 
-Everything here runs **offline, with no API key**. Without provider keys every
-fight is played by scripted baselines (`mock:*`, `bot:*`) and flagged as a
-fallback in its provenance record — which is exactly what you want while
-working on the engine.
+The engine can run **offline, with no API key**, using explicit `mock:*` or
+`bot:*` fighters. Those are declared baselines, not provider fallbacks.
+Selecting an LLM without a key substitutes a scripted brain, records fallback
+and excludes ranked Elo. Backend/provider batch tools may require network access.
 
 ## First run
 
@@ -13,10 +13,13 @@ sudo apt-get install -y libsdl2-2.0-0 libsdl2-image-2.0-0 libsdl2-mixer-2.0-0 \
                         libsdl2-ttf-2.0-0 libfreetype6
 
 cd stickblade
+python -m pip install --upgrade pip
 pip install --require-hashes -r requirements.lock
 pip install -r ../requirements-dev.txt     # dev-only test/security tools
 SDL_VIDEODRIVER=dummy uvicorn server:app --reload --port 8000
 ```
+
+In a second terminal, starting from the repository root:
 
 ```bash
 cd stickblade-web
@@ -56,7 +59,7 @@ Frontend component tests are Vitest + jsdom + Testing Library, scoped to the vot
 surface (`stickblade-web/tests/VotePanel.test.js`). They exist to catch a
 leak path the backend suite cannot see: a model name reaching the DOM through
 text or an `aria-label` before the vote. Run them with `npm test` in
-`stickblade-web`; CI runs them on Node 22 and 24. **Node 22.12+ is
+`stickblade-web`; CI runs them on Node 22 and 24. **Node 22.22.2+ (22.x) or Node 24.x is
 required** — vitest 5 and jsdom 31 both dropped Node 20, so `npm test`
 does not run there (the Next.js build itself still works on older
 runtimes).
@@ -69,7 +72,7 @@ runtimes).
 ./tools/run_match.py spec                 # print the frozen spec
 ./tools/run_match.py spec --json          # machine-readable
 ./tools/run_match.py simulate --a mock:duelist --b bot:pro --seed 42
-./tools/run_match.py verify <replay.json> # 8-check integrity audit
+./tools/run_match.py verify <raw-replay.json> # structural audit, not physics reconstruction
 ./tools/run_match.py demo                 # regenerate public/demo_replay.json
 ./tools/run_match.py batch --a bot:pro --b bot:greedy --n 20
 ./tools/run_match.py balance --n 8 --md-out research/balance_report.md

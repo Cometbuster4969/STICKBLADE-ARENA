@@ -1,5 +1,15 @@
 # Main integration — local verification
 
+> **Post-merge update:** PR [#14](https://github.com/Cometbuster4969/STICKBLADE-ARENA/pull/14)
+> merged as `6ddf1caa610a1fd7b6778fe81cc1101d11aa3d65`. Its
+> [main-branch CI run](https://github.com/Cometbuster4969/STICKBLADE-ARENA/actions/runs/48780713261)
+> passed all 14 expanded jobs, including the container/API/reference gate,
+> PostgreSQL suites, production browser tests and Python/Node matrices.
+> The local verification below is a historical record from before that push;
+> its push/remote-CI prerequisites have since been completed. Hosted schema
+> migration, production rollout and research validation are not established
+> by those checks.
+
 ## Scope and source revisions
 
 - Working branch: `arena/e0f85532-stickblade-arena`.
