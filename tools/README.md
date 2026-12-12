@@ -1,6 +1,25 @@
 # tools/
 
-Runner scripts for research/dataset infrastructure. Not part of the runtime backend.
+Research/dataset and operations CLIs. Run commands from the repository root
+with the Python environment from the [root quickstart](../README.md#quickstart).
+Tools that contact providers or a backend are **not offline**; inspect a plan
+and budget before dispatching matches.
+
+## Offline entry points
+
+```bash
+python tools/run_match.py spec
+python tools/run_match.py simulate --a mock:duelist --b bot:pro --seed 42 --out /tmp/stickblade-match.json
+python tools/verify_replay.py /tmp/stickblade-match.json
+```
+
+`verify_replay.py` reconstructs physics using stored decisions and timing and
+accepts the simulate command's `{summary, replay}` envelope. In contrast,
+`run_match.py verify <raw-replay.json>` checks structure and anti-gaming;
+it does not re-simulate physics. Do not pass the envelope to that structural
+checker. Legacy replays may lack the timing/current fingerprint needed for
+reconstruction. Seeded model calls themselves are not reproducible.
+
 
 ## Scripts
 
@@ -10,10 +29,11 @@ Validates `research/frozen_pack_v1.yaml` structure. Verifies:
 - 100 matches total
 - 20 matches per weapon × 5 weapons
 - No self-play
-- Every model appears ≥5 times (meets cross-benchmark joint filter)
+- Per-model slot coverage (the legacy audit checks a minimum of 4; this is not evidence sufficiency)
 - All seeds unique
 - All models exist on live backend
 
+This legacy audit contacts the backend roster; it is not network-free.
 Run at pack lock-time and after any manual edit:
 
 ```bash
@@ -26,7 +46,7 @@ Exit code 0 = pass. Prints per-model slot count.
 
 The controlled **real-provider calibration batch** (next-step priority 1).
 It is a calibration of the measurement pipeline, not a tournament: the
-infrastructure is covered by 240+ tests, the model conclusions are not,
+infrastructure has regression coverage, the model conclusions do not,
 because nearly every stored match was fought by scripted baselines.
 
 Design (`build_plan`): every unordered pair of the chosen models × every
@@ -71,15 +91,16 @@ sides to request order (the plan already balances them) and reads the
 finished row back from `/api/export`, so the batch lands in the same
 database the leaderboard reads. `--local` runs through `simcore` in
 process and needs the provider keys in the environment for real models.
-Both paths produce identical rows for the same plan — verified on 24
-scripted matches (all fields equal), which is the reproducibility claim
-the runner exists to make.
+Earlier testing compared the paths using scripted matches. That does not
+guarantee repeatable provider outputs or identical wall-clock latency.
+Retain each run's plan, versions, results and audit rather than treating
+an old scripted comparison as current real-provider evidence.
 
 **Status (2026-09-09):** the runner is verified offline and end-to-end
 against a local backend with scripted fighters. **No real-provider batch
 has been run** — the sandbox has no `OPENROUTER_API_KEY` / `GROQ_API_KEY`.
-Until one is, `/api/data_quality` keeps reporting `evidence_level:
-scripted_only` and the leaderboard banner stays up.
+Inspect `/api/data_quality` for the actual dataset evidence level; the
+historical dry run does not establish the current deployed database state.
 
 Throttle: the default 5 s between matches is for a local backend. Against
 prod use `--throttle-sec 90` (40/hour) or check `security.py:RL_MATCHES_PER_HOUR`.
@@ -120,90 +141,42 @@ Releases are not committed to git (they can be large); publish them to the
 HF dataset repo `Pioneer37/stickblade-matches` (needs `HF_DATASET_TOKEN`,
 not yet done) or attach them to a GitHub release.
 
-### `run_frozen_pack.py`
+### `run_frozen_pack.py` — historical prompt-v1 pack
 
-Dispatches the 100 matches to the live backend, polls until done, appends results to `research/frozen_pack_v1_results.csv`. Resumable — skips matches already recorded.
+**Not a current-spec evaluation recipe.** The checked-in
+`research/frozen_pack_v1.yaml` requires prompt version **1**; current code
+uses prompt **2** and spec **1.2**. The runner preflight intentionally aborts
+on a prompt mismatch. Do not change the version check or relabel historical
+results just to make it run against the current backend.
 
-Full runtime: **~2.5 hours** at the default 40-matches/hour throttle.
-
-**Cost:** **$0-$1** — the pack is dominated by free-tier models (OpenRouter :free + Groq free tier + non-LLM bots). Only `openai/gpt-4o-mini` matches consume budget, and it appears in 10 of 100 matches at ~$0.005/match = $0.05 realistic cost.
-
-#### Sequence to actually run it
-
-**Prerequisite: check your API budget.**
+The legacy audit and dry-run commands contact the configured backend:
 
 ```bash
-# Verify backend health, OpenRouter + Groq keys set, and prompt version 1
-curl https://pioneer37-stickman-arena.hf.space/api/health
-# want: {"up": true, "has_openrouter": true, "has_groq": true, ...}
-
-curl https://pioneer37-stickman-arena.hf.space/api/version
-# want: {"prompt_version": 1, ...}
+python tools/audit_frozen_pack.py
+python tools/run_frozen_pack.py --backend http://localhost:8000 --dry-run
 ```
 
-**Step 1 — dry run (no matches dispatched):**
+The second command should refuse a current prompt-v2 backend. A new
+current-spec pack needs a separately versioned design, pinned full spec
+fingerprint, fresh results and an acceptance audit. Prefer the calibration
+planner above for designing a controlled new batch. Backend/provider limits
+and prices must be checked before a real run; old cost/ETA estimates are
+not guarantees.
+
+### Historical correlation analysis
+
+Install `research/requirements.lock` in a separate Python environment. The
+default command reproduces the original checked-in snapshots only:
 
 ```bash
-python3 tools/run_frozen_pack.py --dry-run
+python research/cross_benchmark_correlation.py
+# Explicitly request the additional input; fails if the CSV is unavailable:
+python research/cross_benchmark_correlation.py --include-frozen
 ```
 
-Expected output:
-- Preflight checks pass
-- "All 21 models in the pack are live on the backend"
-- ETA ~150 minutes
-
-If any model is missing from the roster, fix the pack YAML OR wait for the model to reappear before proceeding.
-
-**Step 2 — start the real run:**
-
-```bash
-python3 tools/run_frozen_pack.py 2>&1 | tee tools/frozen_pack_run.log
-```
-
-- Runs in the foreground. Do NOT close the terminal.
-- If you must interrupt, `Ctrl+C` is safe — restart later, it resumes from the last CSV row.
-- Every completed match appends to `research/frozen_pack_v1_results.csv`.
-- Errors go to `research/frozen_pack_v1_errors.jsonl`.
-
-**Recommended: run overnight in a `screen` or `tmux` session so a laptop close doesn't kill it:**
-
-```bash
-tmux new -s frozen-pack
-python3 tools/run_frozen_pack.py 2>&1 | tee tools/frozen_pack_run.log
-# Ctrl+B then D to detach; tmux attach -t frozen-pack to reattach
-```
-
-**Step 3 — after completion, re-run the correlation study:**
-
-```bash
-python3 research/cross_benchmark_correlation.py
-```
-
-The script auto-detects `frozen_pack_v1_results.csv` and includes those matches in the export DataFrame. Expected result: Spearman ρ becomes computable at n≥5 shared models. If still underpowered, investigate why (roster changes? new errors?).
-
-**Step 4 — update the report:**
-
-Take the new ρ number(s) from step 3, edit `research/cross_benchmark_correlation_report_2026-08-04.md`:
-- Add a "2026-XX-XX update: frozen pack results" section at the top
-- Report the new ρ + bootstrap CI + p-value
-- Update METHODOLOGY.md § 4.1 to remove the "underpowered" caveat
-- Update TIMELINE.md: mark Tier-A #4 shipped, mark Research grade 8.2 → 8.4 (per §0.5 evidence bar)
-
-### Rerunning specific matches
-
-If a match errored (rate limit, provider outage), rerun just those:
-
-```bash
-# Look up the failed match indices in frozen_pack_v1_errors.jsonl
-python3 tools/run_frozen_pack.py --start 42 --end 42
-```
-
-### Throttle tuning
-
-Default throttle is 90s between matches (40/hour, under the 50/hour backend cap). If you have a paid HF Space upgrade, or you're running against a local dev backend, you can go faster:
-
-```bash
-python3 tools/run_frozen_pack.py --throttle-sec 30    # 120/hour
-```
-
-Do NOT do this against live prod without checking `security.py:RL_MATCHES_PER_HOUR` — you'll rate-limit yourself out and half the matches will fail.
+The script does **not** auto-include a frozen-pack CSV by default. That CSV
+is currently missing from the repository, so post-pack claims cannot be
+reproduced. See [validation status](../research/VALIDATION_STATUS.md).
+A completed batch or computable correlation does not automatically justify
+removing uncertainty caveats, declaring model validity or raising a grade.
+Publish the exact inputs, sample sizes, exclusions and uncertainty first.

@@ -12,7 +12,7 @@
 > Never delete deprioritized items — keep them as ledger entries so future
 > sessions don't re-propose them.
 
-**Last updated:** 2026-10-31 · main integration on `arena/e0f85532-stickblade-arena`; see `MERGE_READINESS.md`. Changes committed locally; no push or deployment.
+**Last updated:** 2026-10-31 · post-merge README refresh on `arena/2beff0c1-stickblade-arena`; PR #14 is merged, deployment/migration status remains unverified.
 
 **Historical self-assessed grades (2026-09-08; not current independent validation):** Codebase 8.8 (was 8.4) · Security 8.7 · Research 8.6 (was 8.2)
 
@@ -38,14 +38,23 @@
 
 ## Current state at a glance
 
-**Local main integration (not deployed):** Integrated main `b19db568` on top
-of remediation checkpoint `b208dfa`, preserving the runtime/worker/prompt
-module split, upstream balance deduplication and both frontend unit-test
-tiers. Retained the explicit spec 1.2 / Pymunk 7.3.1 cutover and separate
-historical ratings. Fresh checks: 371 Python tests with real PostgreSQL,
-11 frontend unit tests, 6 production browser tests, production build,
-CI smoke scripts and dependency/security gates passed. Docker and the
-remote CI matrix still require verification. See `MERGE_READINESS.md`.
+**Merged code / verified CI:** PR #14 merged the remediation and main
+integration as `6ddf1ca`. Its [post-merge CI run](https://github.com/Cometbuster4969/STICKBLADE-ARENA/actions/runs/48780713261)
+passed all 14 expanded jobs, including the container/API/reference parity
+check and Python/Node matrices. The local integration baseline was 371 Python
+tests with PostgreSQL, 11 frontend unit tests and 6 production browser tests.
+This verifies source/build behavior, not hosted migration or deployment.
+See `MERGE_READINESS.md` for the original evidence and post-merge update.
+
+**Documentation follow-up (current working branch):** Refreshed the root,
+engine, frontend, tools, examples and calibration READMEs. Removed stale test
+counts, silent-fallback claims and historical-pack run instructions presented
+as current. Documented same-origin setup, supported Node floor, global reveal,
+structural vs physics verification and research limits. A clean-environment
+quickstart exposed an older-pip extras-resolution failure; upgrading pip
+before the hash-locked install fixed it, and the setup now documents that
+step. Fresh seeded simulation/reconstruction and the example bot passed;
+local Markdown links and code fences were checked. No application code changed.
 The introductory site remains deliberately deferred.
 
 **Product:** Physics-based LLM benchmark. Two language models sword-fight
@@ -74,7 +83,7 @@ mode × arena × blindfolded variant × spec fingerprint.
 - Frontend: Next.js 16.5.1 + React 19.2.9; supported Node 22/24 LTS
 - Storage: Supabase (Postgres + storage bucket) with atomic `record_match_vote()` RPC; SQLite fallback for local dev. Apply the full schema migration before upgrading production.
 - Models: 29 free-tier across OpenRouter (21) + Groq (8), BYOK supported
-- CI: 10 configured jobs, including required PostgreSQL, browser, audit, historical-input and container/reference-parity gates; remote execution unverified.
+- CI: 10 job definitions / 14 expanded jobs, including PostgreSQL, browser, audit, historical-input and container/reference-parity gates; all passed for merge `6ddf1ca`.
 
 ---
 
