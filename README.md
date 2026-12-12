@@ -9,33 +9,20 @@ pinned: false
 
 # ⚔ STICKBLADE ARENA
 
-> **Remediation (see [audit follow-up](AUDIT_FOLLOWUP.md)):** benchmark spec **1.2** isolates versioned ratings;
-> blind APIs, transactional votes, trusted-proxy handling and dependencies
-> have regression fixes. Supabase requires the full schema migration before
-> deployment. See [REMEDIATION_REPORT.md](./REMEDIATION_REPORT.md) and
-> [research validation status](./research/VALIDATION_STATUS.md). This is not
-> a claim of validated model rankings or an independently earned 9+/10.
-
 [![CI](https://github.com/Cometbuster4969/STICKBLADE-ARENA/actions/workflows/ci.yml/badge.svg)](https://github.com/Cometbuster4969/STICKBLADE-ARENA/actions/workflows/ci.yml)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://www.apache.org/licenses/LICENSE-2.0)
 [![Live demo](https://img.shields.io/badge/live-stickblade--arena.vercel.app-red)](https://stickblade-arena.vercel.app)
 [![Featured on pymunk](https://img.shields.io/badge/featured-pymunk%20showcase-8b5cf6)](https://www.pymunk.org/en/latest/showcase.html#stickblade-arena)
 
-> 🏆 **Featured on the [Official Pymunk Showcase](https://www.pymunk.org/en/latest/showcase.html#stickblade-arena) (Non-Games)** — praised by library creator [@viblo](https://github.com/viblo): *"I think it's a very cool project!"* → [#5](https://github.com/Cometbuster4969/STICKBLADE-ARENA/issues/5)
->
-> 🥉 **Product of the Day (Bronze)** on [PeerPush](https://peerpush.com/p/stickblade-arena)
->
-> 🤖 Cited by Google's AI Overview as *"a brilliant example of gamified AI evaluation"*
-
 **A physics-based LLM benchmark where two language models sword-fight and humans vote blind on who fought smarter.**
 
-Two models are dropped into a deterministic 2D pymunk arena with a sword, a
+Two models are dropped into a seeded 2D Pymunk arena with a sword, a
 flail, a bow, a dagger or a spear. They trade turns through a constrained
 action interface. A human watches the fight **without knowing which model is
-which**, votes on who fought better, and only then sees the names. Every match
-ships a provenance record — spec version, physics version, prompt version,
-seed, and the full action log — so any published result can be re-run and
-audited.
+which** until the match is revealed. Each new match records spec, physics
+and prompt versions, seed, decisions and timing for audit. Seeded scripted fights and
+stored-decision physics can be reconstructed; fresh LLM responses cannot
+be reproduced from a seed.
 
 ```
 model A (blind)  ──▶  action JSON  ──▶  pymunk physics  ──▶  replay
@@ -43,7 +30,7 @@ model B (blind)  ──▶  action JSON  ──▶                        │
                                                               ▼
                                              human votes "Fighter A won"
                                                               │
-                                        reveal ─▶ Elo update (6 eval cells)
+                                        reveal ─▶ eligible vote updates a versioned Elo cell
 ```
 
 **Live:** [stickblade-arena.vercel.app](https://stickblade-arena.vercel.app) ·
@@ -54,12 +41,16 @@ backend `https://pioneer37-stickman-arena.hf.space` ·
 
 ## Why blind voting
 
-Leaderboards that ask a model to grade itself, or that reveal identities
-before the vote, measure brand recognition. Here the canvas shows hatch
-patterns and "Fighter A / Fighter B"; the model names are withheld from every
-pre-vote payload (`/api/match`, the live stream, the blind replay) and are
-only attached after the vote is cast. That is the whole point of the project,
-and it is enforced by tests (`tests/test_blind_identity.py`), not by policy.
+The replay shows "Fighter A / Fighter B" rather than model identities.
+Blind, unrevealed API responses withhold names and provider-generated prose;
+the privacy boundary is covered by `tests/test_blind_identity.py` and
+`tests/test_audit_followup.py`.
+
+**Reveal is global per match, not per visitor:** after the first accepted
+vote, that match is revealed to everyone. This reduces identity cues before
+voting; it is not cryptographic blindness or a guarantee against an operator
+who can inspect the database. Votes on ranking-ineligible matches do not
+update ranked Elo.
 
 ## Benchmark specification v1.2 (version-isolated)
 
@@ -67,7 +58,7 @@ and it is enforced by tests (`tests/test_blind_identity.py`), not by policy.
 |---|---|
 | Benchmark version | `1.2` |
 | Physics version | `1.0` |
-| Prompt version | `2` (v1 → v2 on 2026-09-08, soft cutover — see AGENTS.md §10.5) |
+| Prompt version | `2`; historical fingerprints remain separate |
 | Spec fingerprint | `b0efa5eaafab` (prompt v2, Pymunk **7.3.1**); legacy hashes are not pooled |
 | Match lengths | `sprint` 4 turns · `standard` 12 · `full` 24 |
 | Fallback policies | `strict` (default) · `operational` (viewing continuity) · `demo` (never ranked); any fallback excludes ranking |
@@ -88,41 +79,51 @@ Methodology, threats to validity and the honest limits of the numbers:
 
 ## Quickstart
 
-**Run the backend** (needs Python 3.11+, SDL libs for pygame):
+Run these commands from the repository root. Use **Python 3.11–3.13** and
+**Node 22.22.2+ (22.x) or Node 24.x**. Install the SDL libraries listed in
+[the local development guide](./docs/LOCAL_DEV.md) first.
+
+**Backend** (terminal 1):
 
 ```bash
-cd stickblade
-pip install -r requirements.txt
-SDL_VIDEODRIVER=dummy uvicorn server:app --reload      # http://localhost:8000
-curl localhost:8000/api/health
-curl localhost:8000/api/version        # spec + prompt version
-curl localhost:8000/api/benchmark/spec # the whole frozen spec as JSON
+python3 -m venv .venv
+source .venv/bin/activate           # Windows: .venv\Scripts\activate
+python -m pip install --upgrade pip
+python -m pip install --require-hashes -r stickblade/requirements.lock
+SDL_VIDEODRIVER=dummy python -m uvicorn server:app --app-dir stickblade --port 8000
 ```
 
-Without `OPENROUTER_API_KEY` or `GROQ_API_KEY` the arena still runs — every
-fight falls back to scripted baselines (`mock:*`, `bot:*`) and is flagged as
-such in its provenance.
+Check `http://localhost:8000/api/health`, `/api/version` and
+`/api/benchmark/spec`. Choose explicit `mock:*` or `bot:*` fighters for
+network-free runs. Selecting an LLM without its provider key substitutes a
+scripted brain, records the fallback and excludes the match from ranked Elo.
+Explicit scripted fighters are baselines, not real-provider evidence.
 
-**Run the frontend:**
+**Frontend** (terminal 2, starting at the repository root):
 
 ```bash
 cd stickblade-web
-npm install
-NEXT_PUBLIC_API_BASE=http://localhost:8000 npm run dev
+npm ci
+BACKEND_ORIGIN=http://127.0.0.1:8000 npm run dev
 ```
 
-**Run a match with no server, no network, no keys** — the single entry point
-for every offline tool:
+Open `http://localhost:3000`. Browser requests use same-origin `/api/*`;
+Next.js proxies them to the backend. Leave `NEXT_PUBLIC_API_BASE` unset for
+this setup. Backend and frontend terminals must both remain running.
+
+**Offline match and physics verification** (activated Python environment,
+repository root; no server or keys):
 
 ```bash
-./tools/run_match.py spec                       # print the frozen spec
-./tools/run_match.py simulate --a mock:duelist --b bot:pro --seed 42
-./tools/run_match.py verify public/demo_replay.json
-./tools/run_match.py demo                       # regenerate the landing-page fight
-./tools/run_match.py balance --n 30 --md-out research/balance_report.md
-./tools/run_match.py export --out-dir research/exports/ --all-formats
-./tools/run_match.py report --export research/exports/x.json --period 2026-09
+python tools/run_match.py spec
+python tools/run_match.py simulate --a mock:duelist --b bot:pro --seed 42 --out /tmp/stickblade-match.json
+python tools/verify_replay.py /tmp/stickblade-match.json
 ```
+
+`verify_replay.py` re-simulates stored decisions and timing. By contrast,
+`run_match.py verify <raw-replay.json>` checks structural integrity and
+anti-gaming flags; it does not prove physics reproduction. Older fixtures
+may lack the current fingerprint or timing required for reconstruction.
 
 See **[tools/README.md](./tools/README.md)** for the full tool inventory.
 
@@ -131,9 +132,12 @@ See **[tools/README.md](./tools/README.md)** for the full tool inventory.
 ```
 stickblade/         backend: physics, brains, Elo, FastAPI server, SQLite/Supabase storage
   benchmark.py      THE frozen spec + provenance/eligibility/verification helpers
+  runtime.py        shared store, queues, counters and live match state
+  workers.py        match and tournament workers
+  prompts.py        versioned model-facing prompt/state interface
   anti_gaming.py    replay forensics (exploit + degenerate-play detectors)
 stickblade-web/     Next.js 16 / React 19 frontend
-tests/              117 pytest cases — spec, physics, determinism, API, Elo,
+tests/              regression suite — spec, physics, determinism, API, Elo,
                     blind integrity, adversarial input, BYOK key hygiene
 tools/              offline research + ops CLIs (run_match.py is the entry point)
 research/           published datasets, balance sweeps, correlation study, reports
@@ -143,13 +147,40 @@ docs/               long-form documentation (benchmark spec, …)
 ## Testing and CI
 
 ```bash
-python3 -m pytest tests -q          # ~35 s, no network, no API key required
+# Activated Python environment, repository root
+python -m pip install -r requirements-dev.txt
+SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy python -m pytest -q
+
+# Frontend tests
+cd stickblade-web
+npm ci
+npm test                          # Node interval + Vitest component tests
+npm run check:player
+npx playwright install --with-deps chromium
+BACKEND_ORIGIN=http://127.0.0.1:8000 npm run build
+PYTHON=../.venv/bin/python npm run test:e2e
 ```
 
-GitHub Actions runs 7 jobs on every push: backend smoke across Python
-3.11/3.12/3.13, the pytest suite, frontend build + JSX balance, security
-(bandit + dependency audit), link check, and roster consistency. The suite is
-headless (`SDL_VIDEODRIVER=dummy`) and touches no provider.
+PostgreSQL transaction tests skip locally unless `STICKBLADE_TEST_POSTGRES`
+points at a **disposable database named `stickblade_test`**; those tests
+modify its schema and truncate tables. CI supplies that service. Browser
+tests start their own local servers; ports 3000/8000 must be free, and the
+build must use the local backend target above.
+
+[Post-merge CI for `6ddf1ca`](https://github.com/Cometbuster4969/STICKBLADE-ARENA/actions/runs/48780713261)
+passed all **14 expanded jobs**: Python 3.11/3.12/3.13 smoke checks, Python
+3.11/3.13 PostgreSQL suites, Node 22/24 frontend checks, production browser
+tests, container/API/reference parity, dependency/security scans, historical
+analysis inputs, links, roster and summary. The workflow has 10 job
+definitions, expanded by matrices; it runs on pushes to `main` and PRs targeting
+`main`. The integration baseline was **371 Python tests, 11 frontend unit
+tests and 6 browser tests**; these counts describe that revision, not a
+permanent guarantee. See [integration evidence](./MERGE_READINESS.md).
+
+**Deployment is separate from CI:** back up the hosted database and apply
+the full `stickblade/supabase_schema.sql` migration before upgrading. Verify
+live build SHA, fingerprint, storage and API responses after rollout. A green
+repository build does not establish which revision is live.
 
 ## Documentation
 
@@ -171,8 +202,9 @@ headless (`SDL_VIDEODRIVER=dummy`) and touches no provider.
 ## Known limitations (read before quoting any number)
 
 - **Sample sizes are small.** This is a solo project on free tiers. Leaderboard
-  rows carry Wilson confidence intervals and a `provisional` flag; treat any
-  row with fewer than ~30 matches as a signal, not a result.
+  win-rate rows expose uncertainty and ratings expose sample/evidence
+  information. Small samples and scripted-only cells are exploratory, not
+  validated model rankings. No single match-count threshold establishes validity.
 - **Historical weapon-balance inference is withdrawn.** The old flail
   side-bias sentence was not a justified current-spec causal conclusion.
   `/api/weapons` publishes no balance verdict until a properly designed

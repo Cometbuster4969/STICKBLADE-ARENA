@@ -18,18 +18,28 @@ SDL_VIDEODRIVER=dummy PYTHONPATH=stickblade \
 To put it on the roster permanently, register it in `_BOT_REGISTRY` in
 `stickblade/bots.py` (the script's `register()` shows the one-liner).
 
-**Honest expectation:** this bot loses to `bot:greedy` at sword and beats
-`bot:pro` at spear on seed 7. It is a template, not a baseline — the four
-bots in `stickblade/bots.py` are the calibrated reference points.
+This is an interface template, not a validated competitive baseline.
+Outcomes depend on the seed, weapon and protocol revision; inspect a fresh
+run rather than relying on historical win/loss anecdotes.
 
 ## Fixtures
 
-- **Match fixture:** `stickblade-web/public/demo_replay.json` — a real engine
-  replay recorded offline (`./tools/run_match.py demo`), 12 turns, seed 101,
-  verified clean by `./tools/run_match.py verify`.
-- **Deterministic replay command:** `./tools/run_match.py simulate --seed 42`
-  and `./tools/run_match.py verify <replay.json>`.
-- **Python API tour:** `./tools/run_match.py spec --json`, then
+- **Display fixture:** `stickblade-web/public/demo_replay.json` is a stored
+  scripted replay, not live provider evidence. Check its metadata before
+  comparing it with the current spec; older fixtures may not reconstruct.
+- **Generate and reconstruct a new fight** (from the repository root):
+
+  ```bash
+  python tools/run_match.py simulate --a mock:duelist --b bot:pro --seed 42 --out /tmp/stickblade-match.json
+  python tools/verify_replay.py /tmp/stickblade-match.json
+  ```
+
+  This uses explicit offline fighters. The verifier re-simulates physics
+  from decisions and timing; it does not repeat LLM inference.
+- **Structural audit:** `python tools/run_match.py verify <raw-replay.json>`
+  checks integrity/anti-gaming, not physics reconstruction. It expects a raw
+  replay, not the simulate command's `{summary, replay}` wrapper.
+- **Python API tour:** `python tools/run_match.py spec --json`, then
   `GET /api/benchmark/spec` on a running backend.
 
 See [docs/LOCAL_DEV.md](../docs/LOCAL_DEV.md) for the full tool inventory and
