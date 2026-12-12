@@ -1,177 +1,109 @@
-# ⚔️ STICKBLADE ARENA — Engine & Server
+# STICKBLADE ARENA — Engine and server
 
-Two ragdoll stickmen with human-like joint limits fight turn-based duels
-(Toribash-style). Each fighter's brain is an LLM — or a built-in scripted
-personality so everything runs without API keys. **You** pick the weapon and
-decide which zones are dangerous; the AIs must adapt their strategy.
+Physics-based, turn-driven fights between LLMs or explicit scripted fighters.
+The backend provides match simulation, replay recording, blind voting and
+version-isolated ratings. Start with the [root README](../README.md) for
+project scope, limitations and frontend setup.
 
-## Quick start
+## Install and run
+
+Commands below start at the **repository root**. Use Python 3.11–3.13 and
+install the SDL libraries listed in [local development](../docs/LOCAL_DEV.md).
 
 ```bash
-pip install -r requirements.txt
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip
+python -m pip install --require-hashes -r stickblade/requirements.lock
+SDL_VIDEODRIVER=dummy python -m uvicorn server:app --app-dir stickblade --port 8000
+```
 
-# desktop duel (mock AIs, no keys):
+Check `/api/health`, `/api/version` and `/api/benchmark/spec` on port 8000.
+For a desktop duel (requires a display), run in a separate terminal with
+the Python environment activated:
+
+```bash
+cd stickblade
 python main.py --p1 mock:berserker --p2 mock:duelist --weapon sword --sharp tip
-
-# web arena (http://localhost:8000):
-uvicorn server:app --port 8000
 ```
 
-## LLM fighters
-
-One OpenRouter key unlocks 100+ models, including free ones:
+For headless use without a server, from the repository root:
 
 ```bash
-export OPENROUTER_API_KEY=sk-or-...      # openrouter.ai — free signup
-python main.py --p1 meta-llama/llama-3.3-70b-instruct:free \
-               --p2 openai/gpt-oss-120b:free --weapon flail --sharp spikes
+python tools/run_match.py simulate --a mock:duelist --b bot:pro --seed 42 --out /tmp/stickblade-match.json
+python tools/verify_replay.py /tmp/stickblade-match.json
 ```
 
-Valid fighter ids anywhere (CLI, API, web menus):
+## Fighter types and fallback
 
-| Kind | Example |
+| Kind | Configuration |
 |---|---|
-| Any OpenRouter model | `qwen/qwen3-coder:free`, `openai/gpt-4o-mini` |
-| Mock (no API) | `mock:duelist`, `mock:berserker` |
-| Direct APIs (legacy) | `gpt` (`OPENAI_API_KEY`), `gemini` (`GEMINI_API_KEY`) |
+| `mock:duelist`, `mock:berserker` | Explicit scripted personalities; no network |
+| `bot:random`, `bot:greedy`, `bot:distance`, `bot:pro` | Explicit heuristic baselines; no network |
+| OpenRouter model ID | `OPENROUTER_API_KEY`, or supported request-scoped BYOK |
+| `groq:<model-id>` | `GROQ_API_KEY` |
+| `gpt`, `gemini` | Legacy direct adapters using `OPENAI_API_KEY` / `GEMINI_API_KEY` |
 
-Missing key → that slot silently falls back to a mock brain; the game always
-runs. The web dropdown roster lives in `ARENA_MODELS` in `config.py`.
+Provider availability and pricing can change; inspect `/api/models` rather
+than assuming every historical model ID is still served. Missing keys or
+provider failures can substitute scripted decisions. Substitution is
+recorded as fallback, **never eligible for ranked Elo under any policy**.
+The API and desktop CLI default to `strict`; the offline `run_match.py
+simulate` helper defaults to `operational` viewing continuity. Explicit
+scripted baselines are not real-provider evidence.
 
-## ⚔ Weapons & the danger-zone twist
+## Rules and benchmark identity
 
-Both fighters use the same weapon per match; you choose which zones hurt
-(`--sharp`, comma-separated). Everything else is blunt shoving.
+- Five weapons: sword, dagger, spear, flail and bow, with weapon-specific
+  dangerous zones from `/api/weapons`.
+- Macro actions or joint-level control; normal, ice and low-gravity arenas.
+- Match lengths: sprint 4, standard 12, full 24 turns. A fight can end earlier.
+- Current protocol: benchmark **1.2**, physics **1.0**, prompt **2**,
+  Pymunk **7.3.1**, fingerprint **`b0efa5eaafab`**.
+- Ratings isolate model × sharp zone × weapon × mode × arena × blindfolded
+  variant × spec fingerprint. Historical pools are not current-spec ratings.
 
-| Weapon | Zones | Playstyle |
-|---|---|---|
-| 🗡 `sword` | `tip`, `edge`, `back_edge`, `pommel` | classic dueling — tip-only forces fencing, pommel-only forces clinch brawling |
-| ⛓ `flail` | `ball`, `spikes`, `chain`, `handle` | momentum weapon with real chain physics; **spikes = the ball at high speed** (spin_up first!) |
-| 🏹 `bow` | `arrowhead`, `arrow_shaft`, `bow_limb` | ranged kiting; ballistic arrows with gravity-drop compensation; `bow_limb` = melee club |
+These are operational evaluation rules, not proof of general reasoning or
+spatial intelligence. See the [spec](../docs/BENCHMARK_SPEC.md) and
+[methodology](../METHODOLOGY.md) for damage, termination and evidence limits.
 
-Actions per weapon
-- sword: `thrust, overhead_slash, horizontal_slash, rising_slash, pommel_strike, guard_high, guard_low, ready`
-- flail: `spin_up, overhead_smash, wide_swing, yank_back, handle_jab, guard_*, ready`
-- bow: `draw_shot` (slow/strong), `quick_shot` (fast/weak), `high_arc_shot` (lob), `bow_bash`, `guard_*`, `ready`
+## API, storage and privacy
 
-Dangerous zones glow **red** on the weapon. The zone rules are written into
-each LLM's system prompt; the strategy is up to the model.
+See [API documentation](../docs/API.md) for request/response details.
+Before a blind match is revealed, public responses omit model identities
+and provider-generated prose. The first accepted vote reveals that match
+**globally**, not only to that voter. This is not cryptographic anonymity.
 
-## 🧠 Control modes
+Local storage uses SQLite. Supabase requires `SUPABASE_URL`, `SUPABASE_KEY`
+and the complete `supabase_schema.sql` migration, including the atomic
+`record_match_vote()` RPC. Back up a hosted database before migration.
+Do not expose keys in frontend environment variables or commit them.
 
-| | 🎯 MACRO (`--mode macro`, default) | 🧠 JOINT (`--mode joint`) |
-|---|---|---|
-| LLM outputs | one action + footwork per turn | a state for all 10 joints: `flex / extend / hold / relax` |
-| Looks like | actual weapon fighting | emergent, chaotic, true Toribash |
-| Measures | tactical reasoning & weapon-rule adaptation | raw spatial/embodied reasoning |
+## Module map
 
-## How a match works
-
-1. **Freeze** — both LLMs get a JSON state (HP, distance, enemy's last action,
-   last turn's hits with zones…).
-2. Each replies with `{"thought", "action"/"joints", "footwork"}`.
-   Footwork: `advance, retreat, lunge, hold, hop_back`.
-3. **Unfreeze** — physics runs 3 s, executing both moves via joint-servo
-   "muscles".
-4. Damage = dangerous zone × impact speed × body part. A fast dangerous-zone
-   **headshot is an instant kill** (slow-mo + flash).
-5. First to 0 HP loses; after 24 turns the higher HP wins on points.
-
-Every match writes a JSON log with both models' full per-turn reasoning and
-every hit event — your dataset for comparing strategies.
-
-## 🌐 Web arena server
-
-```bash
-uvicorn server:app --port 8000        # open http://localhost:8000
-```
-
-Built-in page: model dropdowns (+ custom OpenRouter id), 🗡/⛓/🏹 weapon
-selector with auto-updating zone pills, MACRO/JOINT toggle, canvas replay
-player, **blind voting** (names revealed after your vote), live Elo
-leaderboard per sharpness config.
-
-| Endpoint | What |
+| Module | Responsibility |
 |---|---|
-| `GET /api/models` · `GET /api/weapons` | available fighters / weapons+zones |
-| `POST /api/match` | `{model_a, model_b, weapon, sharp[], mode, blind}` → queue sim |
-| `GET /api/match/{id}` | status; names hidden while blind+unvoted |
-| `GET /api/replay/{id}` | replay JSON for the canvas player |
-| `POST /api/vote/{id}` | `{choice: a\|b\|draw}` → Elo update + reveal |
-| `GET /api/leaderboard?sharp=tip` | Elo per config, or overall |
-| `GET /api/recent` | recent matches |
+| `server.py` | FastAPI routes, request validation, middleware, worker startup |
+| `runtime.py` | Shared store, queues, counters, live/configuration state |
+| `workers.py` | Match simulation and tournament queue workers |
+| `brains.py` | Provider transport, routing, retries and fallback |
+| `prompts.py` | Versioned prompts and state serialization |
+| `main.py` | Match orchestration and desktop entry point |
+| `benchmark.py` | Frozen specification, provenance and eligibility |
+| `ragdoll.py`, `weapons.py`, `moves.py`, `joint_mode.py`, `combat.py` | Physics and control |
+| `recorder.py`, `replay_verifier.py`, `player.js` | Record, reconstruct and display replays |
+| `privacy.py`, `security.py` | Public blind boundary and request protections |
+| `storage.py`, `storage_supabase.py`, `storage_contract.py` | Persistence and storage contract |
 
-**Storage:** local SQLite by default; set `SUPABASE_URL` + `SUPABASE_KEY`
-for persistent cloud storage (schema in `supabase_schema.sql`).
+## Tests and deployment
 
-**Security (on by default, env-tunable):** per-IP rate limits
-(`RL_MATCHES_PER_HOUR=50`, `RL_VOTES_PER_HOUR=100`, `RL_REQS_PER_MIN=120`),
-global daily cap (`MAX_MATCHES_PER_DAY=300`), queue backpressure
-(`MAX_QUEUE=10`), custom model ids restricted to `:free`
-(`ALLOW_PAID_CUSTOM=1` to lift), strict id validation, docs disabled,
-security headers, one vote per match.
+Run `python -m pip install -r requirements-dev.txt`, then
+`SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy python -m pytest -q` from the root.
+PostgreSQL tests require a disposable database named `stickblade_test`; CI
+provides it. Legacy `test_*.py` files inside this engine directory are
+standalone harnesses; use the root `tests/` suite for pytest collection.
 
-## 🎬 Replays
-
-```bash
-python record_match.py --p1 mock:duelist --p2 mock:berserker \
-                       --weapon bow --sharp arrowhead --mode macro
-# -> replays/<name>.html   self-contained, double-click to watch
-# -> replays/<name>.json   raw replay data (what the web API serves)
-```
-
-The canvas player (play/pause, scrub, frame-step, 0.25–2× speed) re-creates
-the full visual experience: blood, sparks, damage numbers, screen shake,
-slow-mo lethal hits, thought bubbles.
-
-## 🏆 Tournament mode
-
-```bash
-python tournament.py --p1 gpt --p2 gemini --matches 6 \
-                     --weapon sword --sharp tip --sharp edge --sharp pommel
-```
-
-Auto-plays N matches per sharpness config (sides swapped to cancel bias),
-writes `tournaments/<ts>/report.md` + `report.json` with per-brain stats:
-wins (kill vs points), damage, sharp/blunt hits, **aggression %**, favoured
-actions/footwork, and **sharp-zone alignment %** — did the model actually
-understand the weapon rules? Add `--visual` to watch live.
-
-## Desktop controls
-
-`SPACE` pause · `F` 3× fast-forward · `R` rematch · `ESC` quit
-
-## Files
-
-| File | Role |
-|---|---|
-| `config.py` | every tunable: damage, pacing, colors, model roster |
-| `ragdoll.py` | bodies, joint limits, servo muscles, balance |
-| `weapons.py` | sword/flail/bow builders, zones, arrow manager |
-| `moves.py` | macro move keyframe library (all weapons) |
-| `joint_mode.py` | raw joint control mode + its prompt + mock |
-| `combat.py` | weapon-aware zone classification + damage model |
-| `brains.py` | OpenRouter/GPT/Gemini/mock brains, prompts, state builder |
-| `main.py` | Match state machine + desktop game |
-| `render.py` | Pygame renderer + FX |
-| `recorder.py` / `viewer_template.html` / `player.js` | replay pipeline (player.js is mirrored to `../stickblade-web/public/`) |
-| `server.py` / `security.py` / `storage.py` / `storage_supabase.py` | web arena backend |
-| `arena_page.html` | built-in single-file web UI |
-| `tournament.py` / `record_match.py` | research & replay CLIs |
-| `test_headless.py` / `test_phases.py` | smoke tests — run after engine edits |
-| `Dockerfile` / `supabase_schema.sql` / `DEPLOY.md` | deployment |
-
-## Tuning tips
-
-- Pace: `TURN_SECONDS`, `MAX_TURNS` in `config.py`
-- Gore: raise `DMG_SCALE`, lower `KILL_HEAD_SPEED`
-- Flail spike threshold: `SPIKE_SPEED` in `weapons.py`
-- Joint-mode floppiness: `FLEX_POWER`, `DRIVE_FRACTION` in `joint_mode.py`
-- Visual changes: edit `render.py` **and** `player.js`, then
-  `cp player.js ../stickblade-web/public/player.js`
-
-## Deployment
-
-See **[DEPLOY.md](DEPLOY.md)** — full $0 walkthrough:
-Supabase (DB) → OpenRouter (LLMs) → Hugging Face Spaces (this server, Docker)
-→ Vercel (the `../stickblade-web` frontend).
+See [deployment](../docs/DEPLOYMENT.md), [environment variables](../docs/ENVIRONMENT.md)
+and [research validation status](../research/VALIDATION_STATUS.md).
+Physics/rule/prompt edits can change benchmark identity: update versions,
+pins and regression expectations deliberately rather than reusing old ratings.
