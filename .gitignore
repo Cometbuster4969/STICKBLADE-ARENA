@@ -107,3 +107,15 @@ temp/
 /stickblade-web/playwright-report/
 
 /.research-venv/
+
+# ---------------- Workspace-local agent tooling (never commit) ----------------
+# Installed for in-workspace use only: the skill packs, their mirror
+# links + lockfile, and the Stick-web working clone (incl. its nested
+# node_modules) stay on this machine. Added 2026-12-14 — a GUI diff
+# preview counted these untracked trees as ~461k pending lines even
+# though nothing was ever committed or pushed.
+/.agents/
+/.claude/
+/agent/
+/skills-lock.json
+/Stick-web/

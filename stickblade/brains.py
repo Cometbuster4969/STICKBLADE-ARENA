@@ -259,7 +259,7 @@ def _trim(text, max_words=25):
 
 _BUDDY_POOLS = {
     # Large / slow / strong. Ordered by preference. Every entry is a
-    # live model as of the 2026-07-28 roster sync (see config.py for
+    # live model as of the 2026-12-14 roster sync (see config.py for
     # the removal ledger — dead :free slugs are gone from both).
     # Groq entries are cross-provider (independent infrastructure from
     # OpenRouter) so they're the best failover when OR throttles.
@@ -268,7 +268,6 @@ _BUDDY_POOLS = {
         # from OR's OpenInference hosting — hits when OR itself is down.
         "groq:openai/gpt-oss-120b",
         "groq:moonshotai/kimi-k2-instruct",
-        "nvidia/nemotron-3-super-120b-a12b:free",
         "nvidia/nemotron-3-ultra-550b-a55b:free",
     ],
     # Mid / balanced (fast enough for 15s budget). Groq's llama-3.3-70b
@@ -282,9 +281,7 @@ _BUDDY_POOLS = {
         # for the deprecation ledger.
         "google/gemma-4-31b-it:free",
         "google/gemma-4-26b-a4b-it:free",
-        "openai/gpt-oss-20b:free",
         "groq:openai/gpt-oss-20b",
-        "nvidia/nemotron-3-nano-30b-a3b:free",
         "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
     ],
     # Small / fast (good for snap-shot scenarios where speed matters).
@@ -292,8 +289,7 @@ _BUDDY_POOLS = {
     # right now — sub-second responses even under load.
     "small": [
         "groq:llama-3.1-8b-instant",           # fastest option, cross-provider
-        "nvidia/nemotron-nano-9b-v2:free",
-        "cohere/north-mini-code:free",
+        "nvidia/nemotron-3.5-lightning:free",   # added 2026-12-14 (see config.py)
     ],
 }
 
@@ -355,8 +351,11 @@ _REASONING_OMIT = {
 # lowest supported effort and exclude reasoning from response. Listed
 # separately so callers can also know to grant more max_tokens headroom.
 _REASONING_MANDATORY = {
+    # openai/gpt-oss-20b:free removed 2026-12-14 (retired from OR free
+    # tier — see config.py ledger); gpt-oss-120b:free left from the
+    # 2026-07-28 pass. Both are dead ids kept only as history; rostered
+    # models today all allow the reasoning-disable block.
     "openai/gpt-oss-120b:free":  {"effort": "low", "exclude": True},
-    "openai/gpt-oss-20b:free":   {"effort": "low", "exclude": True},
 }
 
 
@@ -450,18 +449,17 @@ _PROVIDER_HOST = {
     "google/gemma-4-26b-a4b-it:free":               "google",
     # OpenInference hosts gpt-oss + some nvidia + qwen-coder
     "openai/gpt-oss-120b:free":                     "openinference",
-    "openai/gpt-oss-20b:free":                      "openinference",
     "qwen/qwen3-coder:free":                        "openinference",
     "qwen/qwen3-next-80b-a3b-instruct:free":        "alibaba",
-    # Nvidia self-hosts nemotron
-    "nvidia/nemotron-3-super-120b-a12b:free":       "nvidia",
+    # Nvidia self-hosts nemotron. Dead :free ids (nemotron-3-super-120b,
+    # nemotron-3-nano-30b, nemotron-nano-9b-v2) removed 2026-12-14 — see
+    # config.py ledger; lightning + nano-omni added this pass.
     "nvidia/nemotron-3-ultra-550b-a55b:free":       "nvidia",
-    "nvidia/nemotron-3-nano-30b-a3b:free":          "nvidia",
-    "nvidia/nemotron-nano-9b-v2:free":              "nvidia",
+    "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free": "nvidia",
+    "nvidia/nemotron-3.5-lightning:free":           "nvidia",
     # Others
     "poolside/laguna-m.1:free":                     "poolside",
     "poolside/laguna-xs.2:free":                    "poolside",
-    "cohere/north-mini-code:free":                  "cohere",
     "liquid/lfm-2.5-1.2b-instruct:free":            "liquid",
     # Paid (OR routes to Azure/Anthropic/etc; unlikely to be free-tier-throttled)
     "openai/gpt-4o-mini":                           "azure",
