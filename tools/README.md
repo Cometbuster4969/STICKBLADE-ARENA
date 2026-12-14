@@ -23,6 +23,23 @@ reconstruction. Seeded model calls themselves are not reproducible.
 
 ## Scripts
 
+### `verify_models.py`
+
+Checks every id in `ARENA_MODELS` against its provider catalog (OpenRouter's
+public models API, Groq's with `GROQ_API_KEY`) and flags retired `:free`
+slugs before they cost users ~20s of retry-ladder time per match. `mock:`/`bot:`
+ids are skipped. Run it after any free-tier rotation and before editing the
+roster (the removal ledger lives in `stickblade/config.py`):
+
+```bash
+python tools/verify_models.py          # catalog check (free, no quota)
+python tools/verify_models.py --live   # + 1-token completion per model (burns :free quota)
+python tools/verify_models.py --json   # machine-readable
+```
+
+Exit 0 = all probed ids present, 1 = at least one DEAD id (fix the roster),
+2 = provider unreachable (indeterminate — do not treat as a pass).
+
 ### `audit_frozen_pack.py`
 
 Validates `research/frozen_pack_v1.yaml` structure. Verifies:
