@@ -90,16 +90,29 @@ ARENA_MODELS = {
     #   nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free  (multimodal reasoning)
     #   openrouter/free                                     (special auto-router)
     #   poolside/laguna-xs-2.1:free                         (correct slug for what was laguna-xs.2)
-    "openai/gpt-oss-20b:free":                    "GPT-OSS 20B",
+    #
+    # ---- REMOVED 2026-12-14 (roster sync; refresh with tools/verify_models.py) ----
+    # All absent from OpenRouter's live free catalog (12 :free entries,
+    # openrouter.ai/api/v1/models checked 2026-12-08) and confirmed 404
+    # "unavailable for free". A dead slug in the picker is the worst
+    # kind of stale: it is the default pick, so EVERY match burned ~20s
+    # of retry-ladder time on a guaranteed 404 before reaching buddies
+    # (41 of 45 all-time scripted fallbacks fell in the last 3 months).
+    #   openai/gpt-oss-20b:free                -> retired ~2026-08-24; last real serve 2026-09-22, 100% fallback since 2026-10-01
+    #   nvidia/nemotron-3-super-120b-a12b:free -> replaced by nemotron-3.5-super-vl; last real serve 2026-10-12
+    #   nvidia/nemotron-3-nano-30b-a3b:free    -> yanked; last real serve 2026-08-13
+    #   nvidia/nemotron-nano-9b-v2:free        -> yanked
+    #   cohere/north-mini-code:free            -> yanked; last real serve 2026-09-01
+    #   poolside/laguna-xs-2.1:free            -> yanked; last real serve 2026-09-01
+    # ---- ADDED 2026-12-14 (in live free catalog 2026-12-08; third-party
+    # daily probes answered 7/7 on 2026-12-13 — run tools/verify_models.py
+    # --live to reconfirm before relying on it) ----
+    #   nvidia/nemotron-3.5-lightning:free     (fast mid/small-tier filler)
     "google/gemma-4-31b-it:free":                 "Gemma 4 31B",
     "google/gemma-4-26b-a4b-it:free":             "Gemma 4 26B A4B",
-    "nvidia/nemotron-3-super-120b-a12b:free":     "Nemotron 3 Super 120B",
     "nvidia/nemotron-3-ultra-550b-a55b:free":     "Nemotron 3 Ultra 550B",
-    "nvidia/nemotron-3-nano-30b-a3b:free":        "Nemotron 3 Nano 30B",
     "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free": "Nemotron 3 Nano Omni Reasoning",
-    "nvidia/nemotron-nano-9b-v2:free":            "Nemotron Nano 9B",
-    "cohere/north-mini-code:free":                "Cohere North Mini Code",
-    "poolside/laguna-xs-2.1:free":                "Poolside Laguna XS 2.1",
+    "nvidia/nemotron-3.5-lightning:free":         "Nemotron 3.5 Lightning",
     "openrouter/free":                            "OpenRouter Auto-Router",
     # nex-agi/nex-n2-pro:free — pulled by OpenRouter (404 as of 2026-06-30)
     # ---- paid (cheap, billed via OpenRouter credits) ----
