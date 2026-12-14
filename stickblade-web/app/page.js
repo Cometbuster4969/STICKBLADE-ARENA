@@ -346,6 +346,16 @@ export default function Home() {
   return (
     <>
       <SiteNav />
+      {/* ---------- Masthead: the OG title-card lockup + the page's only h1.
+          Returning users previously landed on a page with NO heading at all
+          (onboarding is localStorage-gated, so SSR had no h1 — flagged by
+          the design-quality lint). Copy-free: STICKBLADE/ARENA two-tone
+          exactly as the brand kit OG card renders it. ---------- */}
+      <header className="masthead">
+        <h1 className="mast-title">
+          STICKBLADE <span className="accent">ARENA</span>
+        </h1>
+      </header>
       {/* ---------- Workflow strip: what to do, in order ---------- */}
       <section className="workflow" aria-label="How a duel works">
         {WORKFLOW.map(([key, title, sub], i) => (

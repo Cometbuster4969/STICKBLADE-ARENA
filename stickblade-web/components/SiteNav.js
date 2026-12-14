@@ -29,7 +29,9 @@ export default function SiteNav({ compact = false }) {
     <nav className="site-nav" aria-label="Site">
       <div className="site-nav-inner">
         <Link href="/" className="site-nav-brand" aria-label="Stickblade Arena home">
-          <span aria-hidden="true">⚔</span> STICKBLADE ARENA
+          {/* Two-tone lockup per the brand kit OG card: STICKBLADE light,
+              ARENA blade-orange. Text content unchanged for copy checks. */}
+          <span aria-hidden="true">⚔</span> STICKBLADE <span className="brand-b">ARENA</span>
         </Link>
         <div className="site-nav-links">
           {LINKS.map(([href, label]) => {

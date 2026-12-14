@@ -38,7 +38,9 @@ const rajdhani = localFont({
 });
 
 export const viewport = {
-  themeColor: "#06070d",
+  // Warm charcoal — matches the Sept 2026 brand kit ground (#141210) and
+  // the new globals.css --bg-0 (was #06070d, June cyberpunk blue-black).
+  themeColor: "#141210",
   width: "device-width",
   initialScale: 1,
 };

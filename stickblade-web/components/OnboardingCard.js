@@ -54,12 +54,12 @@ export default function OnboardingCard() {
         }}>
         ×
       </button>
-      <h3 style={{
+      <h2 style={{
         margin: "0 0 8px", fontSize: 20, letterSpacing: 1,
         color: "var(--gold, #d4b962)", fontFamily: "var(--font-display), sans-serif",
       }}>
         ⚔️ STICKBLADE ARENA
-      </h3>
+      </h2>
       <p style={{ margin: "0 0 6px", fontSize: 15, fontWeight: 600, color: "var(--text)" }}>
         Two AIs enter. One leaves. You decide who fought smarter.
       </p>

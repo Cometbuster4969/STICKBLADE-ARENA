@@ -157,7 +157,7 @@ export default function DocPage({ title, lead, current, children, evidence = tru
       <SiteNav />
       <div className="container">
         <div className="panel">
-          <span className="panel-title gold"><span className="tick" /> {title}</span>
+          <h1 className="panel-title gold"><span className="tick" /> {title}</h1>
           {lead && <P>{lead}</P>}
           <ResearchSubnav current={current} />
           {evidence && <EvidenceStrip />}

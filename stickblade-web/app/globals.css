@@ -1,46 +1,78 @@
 /* =========================================================================
-   STICKBLADE ARENA — Design system
-   Dark gaming / cyberpunk aesthetic. Accessible, security-policy friendly
-   (no @import from external origins — fonts come through next/font).
+   STICKBLADE ARENA — Design system v2 ("broadcast desk")
+   ------------------------------------------------------------------------
+   OVERHAUL 2026-12-14. The June 2026 cyberpunk skin (hot red on blue-black,
+   glow-heavy glass) never matched the September 2026 brand kit: an orange
+   swordsman on warm charcoal (favicon/OG). This file unifies the site with
+   the real brand and rebuilds the visual language around it.
+
+   VISUAL THESIS
+   "A warm-charcoal broadcast desk: monumental scoreboard typography over
+   instrument-panel charcoal, tabular data rhythm, and a single blade-orange
+   signal — energy: exact and ceremonial, never arcade."
+
+   Design read: product app + credibility surfaces · ML researchers &
+   curious builders · run a blind-voted duel in <30s, then trust the numbers.
+   Dials: variance 6 · motion 2 (feedback/state only — the2026-06 GPU lesson
+   stands) · density 6 (varies by surface: editorial pages read lighter).
+
+   HARD CONSTRAINTS (do not regress):
+   - Fighter colors --green/--blue are the blindness contract (canvas coin-
+     flip is green/blue in player.js) — never recolor.
+   - Perf lessons: no backdrop-filter, static background grid, CLS space
+     reservation on .row, no per-frame composites on phones.
+   - A11y floor: skip link, gold focus rings, high-contrast + reduced-motion
+     data-attr modes, fighter hatch patterns (not color alone), labels.
+   - All class contracts consumed by app/ + components/ stay intact.
+   - Warm palette: neutrals shift from blue-cast to warm-cast; the accent
+     slot --red becomes blade ORANGE (brand); --danger stays a truthful red
+     for failure states; --gold (champion/focus) shifts yellow to separate
+     from orange.
    ========================================================================= */
 
 :root {
-  /* Surfaces */
-  --bg-0:        #06070d;
-  --bg-1:        #0b0d18;
-  --bg-2:        #11132099;          /* glass panel fill (with alpha) */
-  --bg-2-solid:  #131524;
-  --bg-3:        #1a1d2e;
-  --line:        #262a3f;
-  --line-strong: #3a3f5c;
+  /* Surfaces — warm charcoal (logo ground ≈ #141210) */
+  --bg-0:        #141210;
+  --bg-1:        #191613;
+  --bg-2:        #24201c99;          /* glass panel fill (with alpha) */
+  --bg-2-solid:  #1d1a17;
+  --bg-3:        #26211d;
+  --line:        #36302a;
+  --line-strong: #4d453d;
 
-  /* Text */
-  --text:    #edeff7;
-  --text-2:  #b6bbd0;
-  --dim:     #797f99;
-  --mute:    #4d5168;
+  /* Text — warm neutrals */
+  --text:    #f4f0ea;
+  --text-2:  #cfc8bf;
+  --dim:     #9a9188;
+  --mute:    #6b635b;
 
-  /* Brand accents */
-  --red:    #ff3d5c;          /* BLADE */
-  --red-2:  #ff6680;
-  --gold:   #ffc547;          /* champion / accent */
-  --gold-2: #ffd97a;
+  /* Brand accents — the September 2026 orange swordsman kit */
+  --red:    #ff6a2b;          /* BLADE — the one dominant action signal */
+  --red-2:  #ff8f57;
+  --gold:   #ffc94a;          /* champion / ceremonial / focus (yellow-shifted
+                                 so it separates from blade orange) */
+  --gold-2: #ffe08a;
+  --danger: #ff5347;          /* truthful failure state (badges, errors) */
 
-  /* Fighters */
+  /* Fighters — blindness contract, DO NOT CHANGE */
   --green:  #34f5a0;
   --green-glow: rgba(52, 245, 160, 0.45);
   --blue:   #4fa8ff;
   --blue-glow:  rgba(79, 168, 255, 0.45);
 
-  /* Effects */
-  --shadow-soft: 0 8px 30px rgba(0, 0, 0, 0.55);
-  --shadow-card: 0 10px 40px rgba(0, 0, 0, 0.55),
-                 inset 0 1px 0 rgba(255, 255, 255, 0.04);
-  --ring:        0 0 0 2px rgba(255, 61, 92, 0.5);
+  /* Type roles */
+  --font-mono: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
 
-  --radius:     14px;
-  --radius-sm:  10px;
-  --radius-xs:  8px;
+  /* Elevation — flat broadcast graphics: rules before shadows */
+  --shadow-soft: 0 4px 16px rgba(0, 0, 0, 0.40);
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.35),
+                 inset 0 1px 0 rgba(255, 255, 255, 0.03);
+  --ring:        0 0 0 3px rgba(255, 106, 43, 0.35);
+
+  /* Radius grammar — restrained-sharp (broadcast graphics, not bubbles) */
+  --radius:     8px;
+  --radius-sm:  6px;
+  --radius-xs:  4px;
 }
 
 /* ---------- Reset ---------- */
@@ -56,8 +88,9 @@ body {
     var(--font-ui),
     "Inter", "Segoe UI", system-ui, -apple-system, Arial, sans-serif;
   font-size: 15px;
-  line-height: 1.5;
+  line-height: 1.55;
   min-height: 100vh;
+  min-height: 100dvh;        /* dynamic vh: no jump under mobile URL bar */
   display: flex;
   flex-direction: column;
   overflow-x: hidden;
@@ -66,11 +99,10 @@ body {
   text-rendering: optimizeLegibility;
 }
 
-/* ---------- Background arena: radial spotlight + static grid ----------
-   Cheap composite: a single linear gradient + a non-animated CSS grid that
-   fades out to the edges via a radial-gradient mask. We used to animate
-   the grid and stack 3 large radial spotlights — that pinned the GPU at
-   100% on phones. */
+/* ---------- Background: warm grid + single blade-orange spotlight -------
+   Cheap composite: one radial + a static grid faded by a radial mask.
+   Never animate these (2026-06 lesson: animated grid pinned phones at
+   100%% GPU). Warm line tint so the grid belongs to the charcoal. */
 body::before,
 body::after {
   content: "";
@@ -82,15 +114,14 @@ body::after {
 }
 body::before {
   background:
-    radial-gradient(900px 540px at 20% 0%, rgba(255, 61, 92, 0.12), transparent 60%),
+    radial-gradient(900px 540px at 20% 0%, rgba(255, 106, 43, 0.10), transparent 60%),
     var(--bg-0);
 }
 body::after {
   background-image:
-    linear-gradient(rgba(120, 130, 160, 0.05) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(120, 130, 160, 0.05) 1px, transparent 1px);
+    linear-gradient(rgba(210, 180, 150, 0.045) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(210, 180, 150, 0.045) 1px, transparent 1px);
   background-size: 44px 44px, 44px 44px;
-  /* Static fade — no animation. Keeps the visual without the compositor cost. */
   mask-image: radial-gradient(ellipse 90% 70% at 50% 30%, #000 50%, transparent 100%);
   -webkit-mask-image: radial-gradient(ellipse 90% 70% at 50% 30%, #000 50%, transparent 100%);
   opacity: 0.45;
@@ -112,93 +143,105 @@ main {
   gap: 16px;
 }
 
-/* ---------- Header ---------- */
-.site-head {
-  width: min(1280px, 96vw);
-  margin: 0 auto;
-  padding: 18px 0 6px;
+/* Content container (dashboard / status / trust / DocPage). Previously
+   referenced by four pages with NO rule — it worked only by accident as a
+   block inside <main>. Now explicit so rhythm is guaranteed. */
+.container {
+  width: 100%;
   display: flex;
-  justify-content: space-between;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 14px;
-}
-.logo {
-  font-family: var(--font-display), "Rajdhani", "Segoe UI", system-ui, sans-serif;
-  font-size: 26px;
-  font-weight: 800;
-  letter-spacing: 5px;
-  color: var(--text);
-  text-decoration: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  text-transform: uppercase;
-  /* Toned-down glow (was 24px @ 0.25) — the neon aesthetic reads
-     "arcade game" more than "research tool"; we keep the color
-     identity but dial the shadow radius + opacity way down so the
-     logo looks like a serious product wordmark. */
-  text-shadow: 0 0 10px rgba(255, 61, 92, 0.12);
-}
-.logo .blade {
-  color: var(--red);
-  position: relative;
-  /* Softer double-glow: was 6px 0.6 + 22px 0.45 (heavy neon).
-     Now 3px 0.35 + 9px 0.18 — visible but reads as accent,
-     not marquee lighting. */
-  text-shadow:
-    0 0 3px rgba(255, 61, 92, 0.35),
-    0 0 9px rgba(255, 61, 92, 0.18);
-}
-.logo .blade::after {
-  content: "";
-  position: absolute;
-  left: -4px; right: -4px; bottom: -4px;
-  height: 2px;
-  background: linear-gradient(90deg, transparent, var(--red), transparent);
-  filter: blur(1px);
-  /* Was 0.8 opacity — that underline glow felt like a Vegas sign.
-     0.45 keeps the accent stripe but backs it off half a stop. */
-  opacity: 0.45;
-}
-.site-head nav {
-  display: flex;
-  gap: 4px;
-  padding: 4px;
-  background: rgba(18, 20, 32, 0.88);
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  /* backdrop-filter removed — was ~6 ms/frame on mobile compositor */
-}
-.site-head nav a {
-  color: var(--text-2);
-  text-decoration: none;
-  font-size: 13px;
-  font-weight: 600;
-  letter-spacing: 0.5px;
-  padding: 8px 16px;
-  border-radius: 999px;
-  transition: background 160ms ease, color 160ms ease;
-}
-.site-head nav a:hover { color: var(--text); background: rgba(255, 255, 255, 0.04); }
-.site-head nav a.active {
-  background: linear-gradient(180deg, rgba(255, 61, 92, 0.22), rgba(255, 61, 92, 0.08));
-  color: #ffd0d8;
-  box-shadow: inset 0 0 0 1px rgba(255, 61, 92, 0.45);
+  flex-direction: column;
+  gap: 16px;
 }
 
-/* ---------- Footer ---------- */
-.site-foot {
-  text-align: center;
-  color: var(--dim);
+/* ---------- Shared site nav (sticky broadcast bar) ---------- */
+.site-nav {
+  border-bottom: 1px solid var(--line);
+  background: rgba(20, 18, 16, 0.92);
+  position: sticky;
+  top: 0;
+  z-index: 40;
+}
+.site-nav-inner {
+  max-width: 1180px;
+  margin: 0 auto;
+  padding: 10px 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.site-nav-brand {
+  font-family: var(--font-display, inherit);
+  font-weight: 700;
+  letter-spacing: 0.10em;
+  font-size: 14px;
+  color: var(--text);
+  text-decoration: none;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+/* Two-tone lockup, matching the OG title card: STICKBLADE light / ARENA blade */
+.site-nav-brand .brand-b { color: var(--red); }
+.site-nav-links {
+  display: flex;
+  gap: 2px;
+  flex-wrap: wrap;
+}
+.site-nav-link {
   font-size: 12px;
-  letter-spacing: 1.5px;
+  letter-spacing: 0.06em;
   text-transform: uppercase;
-  padding: 22px 16px;
+  font-weight: 600;
+  color: var(--dim);
+  text-decoration: none;
+  padding: 7px 10px;
+  border-radius: var(--radius-xs);
+  border-bottom: 2px solid transparent;   /* the OG orange-rule motif */
+  white-space: nowrap;
+  transition: color 140ms ease, background 140ms ease;
+}
+.site-nav-link:hover { color: var(--text); background: rgba(255, 255, 255, 0.04); }
+.site-nav-link.active {
+  color: var(--red);
+  border-bottom-color: var(--red);
+}
+.site-nav-tag {
+  max-width: 1180px;
+  margin: 0 auto;
+  padding: 0 16px 8px;
+  font-size: 11.5px;
+  letter-spacing: 0.04em;
+  color: var(--dim);
+}
+.site-footer {
   border-top: 1px solid var(--line);
-  background: linear-gradient(180deg, transparent, rgba(0, 0, 0, 0.4));
-  min-height: 64px;
-  contain: layout paint;
+  margin-top: 48px;
+  padding: 22px 16px 40px;
+  text-align: center;
+}
+.site-footer-links {
+  display: flex;
+  gap: 14px;
+  justify-content: center;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+}
+.site-footer-links a { color: var(--dim); text-decoration: none; }
+.site-footer-links a:hover { color: var(--red); }
+.site-footer-note {
+  max-width: 720px;
+  margin: 14px auto 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--dim);
+}
+@media (max-width: 640px) {
+  .site-nav-inner { padding: 8px 12px; }
+  .site-nav-link { padding: 5px 8px; font-size: 11px; }
+  .site-nav-tag { display: none; }
 }
 
 /* ---------- Hero / tagline ---------- */
@@ -216,22 +259,10 @@ main {
   font-weight: 800;
   letter-spacing: 2px;
   line-height: 1.05;
-  background: linear-gradient(180deg, #ffffff, #b9bedc 80%);
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
+  color: var(--text);
   text-transform: uppercase;
 }
-.tagline h1 .accent {
-  background: linear-gradient(180deg, var(--red-2), var(--red));
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-  /* Was 30px @ 0.35 — that heavy tagline glow was the biggest
-     "this is a videogame" signal above the fold. Reduced to
-     12px @ 0.15 keeps a subtle rim without the arcade halo. */
-  text-shadow: 0 0 12px rgba(255, 61, 92, 0.15);
-}
+.tagline h1 .accent { color: var(--red); text-shadow: none; }
 .tagline p {
   color: var(--text-2);
   font-size: 14px;
@@ -258,45 +289,36 @@ main {
   .row { grid-template-columns: 1fr; }
 }
 
-/* ---------- Panel (glass-ish, GPU-cheap) ---------- */
+/* ---------- Panel (flat instrument card) ---------- */
 .panel {
   position: relative;
   background:
-    linear-gradient(180deg, rgba(255, 255, 255, 0.025), rgba(255, 255, 255, 0)),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.02), rgba(255, 255, 255, 0)),
     var(--bg-2-solid);
   border: 1px solid var(--line);
   border-radius: var(--radius);
   padding: 18px;
   box-shadow: var(--shadow-card);
-  /* backdrop-filter removed — was the single biggest mobile-paint cost.
-     The bg-2-solid background gives a near-identical look without
-     compositing the entire viewport behind every panel each frame. */
   display: flex;
   flex-direction: column;
   gap: 14px;
-  /* Hint the browser these are independent paint roots */
   contain: layout paint style;
 }
+/* Corner-coded accent: a thin top rule instead of the old gradient shine —
+   broadcast lower-third graphics signal state with a hard color rule. */
 .panel.glow-red::before,
-.panel.glow-green::before,
 .panel.glow-blue::before {
   content: "";
   position: absolute;
-  inset: -1px;
-  border-radius: inherit;
-  padding: 1px;
-  background: linear-gradient(140deg, transparent 40%, var(--accent-color, var(--red)) 60%, transparent 80%);
-  -webkit-mask:
-    linear-gradient(#000 0 0) content-box,
-    linear-gradient(#000 0 0);
-  -webkit-mask-composite: xor;
-          mask-composite: exclude;
-  opacity: 0.6;
+  inset: -1px -1px auto -1px;
+  height: 2px;
+  border-radius: var(--radius) var(--radius) 0 0;
+  background: var(--accent-color, var(--red));
+  opacity: 0.85;
   pointer-events: none;
 }
-.panel.glow-red   { --accent-color: var(--red);   }
-.panel.glow-green { --accent-color: var(--green); }
-.panel.glow-blue  { --accent-color: var(--blue);  }
+.panel.glow-red   { --accent-color: var(--red); }
+.panel.glow-blue  { --accent-color: var(--blue); }
 
 /* Panel header (title + optional control on the right) */
 .panel-head {
@@ -312,17 +334,20 @@ main {
   font-family: var(--font-display), "Rajdhani", system-ui, sans-serif;
   font-size: 13px;
   font-weight: 700;
-  letter-spacing: 2.5px;
+  letter-spacing: 2px;
   text-transform: uppercase;
   color: var(--text);
   display: inline-flex;
   align-items: center;
   gap: 8px;
 }
-.panel-title .tick { width: 8px; height: 8px; border-radius: 2px; background: var(--red); box-shadow: 0 0 10px currentColor; color: var(--red); }
-.panel-title.green .tick { background: var(--green); color: var(--green); }
-.panel-title.blue  .tick { background: var(--blue);  color: var(--blue);  }
-.panel-title.gold  .tick { background: var(--gold);  color: var(--gold);  }
+.panel-title .tick {
+  width: 8px; height: 8px; border-radius: 1px;
+  background: var(--red); box-shadow: none;
+}
+.panel-title.green .tick { background: var(--green); }
+.panel-title.blue  .tick { background: var(--blue); }
+.panel-title.gold  .tick { background: var(--gold); }
 
 /* ---------- Labels ----------
    Bare `.lbl` (not `label.lbl`) so the same label works whether it's a real
@@ -335,7 +360,7 @@ main {
   display: block;
   margin-bottom: 6px;
   text-transform: uppercase;
-  letter-spacing: 2px;
+  letter-spacing: 1.8px;
   font-weight: 700;
 }
 
@@ -357,7 +382,7 @@ select:hover, button:hover:not(:disabled), input[type="text"]:hover { border-col
 select:focus-visible, button:focus-visible, input[type="text"]:focus-visible {
   outline: none;
   border-color: var(--red);
-  box-shadow: 0 0 0 3px rgba(255, 61, 92, 0.18);
+  box-shadow: var(--ring);
 }
 select {
   /* Custom caret */
@@ -373,7 +398,7 @@ select {
   background-repeat: no-repeat;
   padding-right: 32px;
 }
-button:hover:not(:disabled) { background: #232743; }
+button:hover:not(:disabled) { background: #2e2823; }
 button:disabled { opacity: 0.4; cursor: not-allowed; }
 
 /* ---------- Tile / zone selectors ---------- */
@@ -385,7 +410,7 @@ button:disabled { opacity: 0.4; cursor: not-allowed; }
   padding: 12px 8px;
   border: 1px solid var(--line);
   border-radius: var(--radius-xs);
-  background: linear-gradient(180deg, rgba(255,255,255,0.02), rgba(0,0,0,0.15)) , var(--bg-3);
+  background: var(--bg-3);
   color: var(--text-2);
   font-size: 12px;
   font-weight: 700;
@@ -403,17 +428,18 @@ button:disabled { opacity: 0.4; cursor: not-allowed; }
   color: var(--text);
 }
 .zone.on {
-  color: #ffd5dc;
+  color: #ffe4d5;
   border-color: var(--red);
   background:
-    radial-gradient(120% 100% at 50% 0%, rgba(255, 61, 92, 0.30), transparent 60%),
-    #2a1620;
+    radial-gradient(120% 100% at 50% 0%, rgba(255, 106, 43, 0.28), transparent 60%),
+    #2b1d14;
   box-shadow:
-    inset 0 0 0 1px rgba(255, 61, 92, 0.45),
-    0 6px 22px rgba(255, 61, 92, 0.22);
+    inset 0 0 0 1px rgba(255, 106, 43, 0.45),
+    0 4px 14px rgba(255, 106, 43, 0.16);
 }
-/* The shine sweep is gorgeous but with 6-8 active zones simultaneously
-   it's a per-frame composite for each. Desktop keeps it; phones skip it. */
+/* The shine sweep is a per-frame composite per active zone. Desktop keeps
+   it; phones skip it. State is also carried by border+fill, so motion is
+   never the only signal. */
 @media (min-width: 721px) {
   .zone.on::after {
     content: "";
@@ -428,12 +454,12 @@ button:disabled { opacity: 0.4; cursor: not-allowed; }
   to   { transform: translateX(100%);  }
 }
 
-/* ---------- FIGHT button ---------- */
+/* ---------- FIGHT button (the one solid-blade CTA) ---------- */
 .fight-btn {
   position: relative;
-  background: linear-gradient(180deg, #a8233a 0%, #6b1426 100%);
-  color: #fff;
-  border: 1px solid #b03048;
+  background: linear-gradient(180deg, #ff7a3d 0%, #f4611f 100%);
+  color: #17110c;
+  border: 1px solid #ff9463;
   font-family: var(--font-display), "Rajdhani", system-ui, sans-serif;
   font-weight: 800;
   font-size: 18px;
@@ -441,11 +467,10 @@ button:disabled { opacity: 0.4; cursor: not-allowed; }
   text-transform: uppercase;
   padding: 16px;
   border-radius: var(--radius-sm);
-  text-shadow: 0 0 14px rgba(255, 61, 92, 0.6);
+  text-shadow: none;
   box-shadow:
-    0 10px 30px rgba(255, 61, 92, 0.30),
-    inset 0 1px 0 rgba(255, 255, 255, 0.18),
-    inset 0 -2px 0 rgba(0, 0, 0, 0.25);
+    0 8px 24px rgba(255, 106, 43, 0.28),
+    inset 0 1px 0 rgba(255, 255, 255, 0.35);
   overflow: hidden;
   isolation: isolate;
   cursor: pointer;
@@ -454,24 +479,23 @@ button:disabled { opacity: 0.4; cursor: not-allowed; }
   content: "";
   position: absolute;
   inset: 0;
-  background: linear-gradient(100deg, transparent 30%, rgba(255,255,255,0.20) 50%, transparent 70%);
+  background: linear-gradient(100deg, transparent 30%, rgba(255,255,255,0.28) 50%, transparent 70%);
   transform: translateX(-100%);
   transition: transform 700ms cubic-bezier(.2,.7,.2,1);
 }
 .fight-btn:hover:not(:disabled) {
-  background: linear-gradient(180deg, #c2273f 0%, #7e1a2e 100%);
+  background: linear-gradient(180deg, #ff8a52 0%, #ff6a2b 100%);
   transform: translateY(-1px);
   box-shadow:
-    0 14px 36px rgba(255, 61, 92, 0.38),
-    inset 0 1px 0 rgba(255, 255, 255, 0.22),
-    inset 0 -2px 0 rgba(0, 0, 0, 0.3);
+    0 12px 30px rgba(255, 106, 43, 0.36),
+    inset 0 1px 0 rgba(255, 255, 255, 0.4);
 }
 .fight-btn:hover:not(:disabled)::before { transform: translateX(100%); }
 .fight-btn:active:not(:disabled) { transform: translateY(0); }
 .fight-btn:disabled {
-  background: #2a1c25;
-  border-color: #3a2330;
-  color: #6e5560;
+  background: #2a241f;
+  border-color: #3a332c;
+  color: #7a716a;
   text-shadow: none;
   box-shadow: none;
 }
@@ -509,7 +533,7 @@ button:disabled { opacity: 0.4; cursor: not-allowed; }
 }
 .vote-a:hover:not(:disabled) {
   background: linear-gradient(180deg, rgba(52, 245, 160, 0.18), rgba(52, 245, 160, 0.05));
-  box-shadow: 0 8px 26px rgba(52, 245, 160, 0.18);
+  box-shadow: 0 6px 18px rgba(52, 245, 160, 0.16);
 }
 .vote-b {
   color: var(--blue);
@@ -518,7 +542,7 @@ button:disabled { opacity: 0.4; cursor: not-allowed; }
 }
 .vote-b:hover:not(:disabled) {
   background: linear-gradient(180deg, rgba(79, 168, 255, 0.18), rgba(79, 168, 255, 0.05));
-  box-shadow: 0 8px 26px rgba(79, 168, 255, 0.18);
+  box-shadow: 0 6px 18px rgba(79, 168, 255, 0.16);
 }
 .vote-draw {
   color: var(--text-2);
@@ -528,16 +552,16 @@ button:disabled { opacity: 0.4; cursor: not-allowed; }
 }
 
 /* ---------- Reveal card ---------- */
-.reveal {
+.reveal, .reveal-card {
   margin-top: 12px;
   text-align: center;
   font-size: 14.5px;
   line-height: 1.7;
   background:
-    radial-gradient(600px 200px at 50% 0%, rgba(255, 197, 71, 0.10), transparent 70%),
+    radial-gradient(600px 200px at 50% 0%, rgba(255, 201, 74, 0.08), transparent 70%),
     var(--bg-2);
 }
-.reveal b { color: var(--gold); }
+.reveal b, .reveal-card b { color: var(--gold); }
 
 /* ---------- Canvas / replay ---------- */
 canvas.arena {
@@ -548,8 +572,8 @@ canvas.arena {
   border: 1px solid var(--line);
   border-radius: var(--radius);
   background:
-    radial-gradient(800px 300px at 50% 0%, rgba(255,61,92,0.12), transparent 60%),
-    linear-gradient(180deg, #0a0c16, #050610);
+    radial-gradient(800px 300px at 50% 0%, rgba(255,106,43,0.10), transparent 60%),
+    linear-gradient(180deg, #191512, #100e0c);
   box-shadow: var(--shadow-card);
 }
 .controls {
@@ -563,7 +587,6 @@ canvas.arena {
   gap: 12px;
   align-items: center;
   flex-wrap: wrap;
-  /* backdrop-filter removed for perf */
 }
 .controls button, .controls select { width: auto; }
 .controls input[type="range"] {
@@ -578,9 +601,10 @@ canvas.arena {
   min-width: 90px;
   text-align: right;
   letter-spacing: 1px;
+  font-family: var(--font-mono);
 }
 
-/* ---------- Leaderboard ---------- */
+/* ---------- Leaderboard (dense specimen) ---------- */
 .lb-panel { min-height: 460px; }
 @media (max-width: 720px) { .lb-panel { min-height: 380px; } }
 
@@ -600,7 +624,6 @@ table.lb { width: 100%; border-collapse: collapse; font-size: 14px; }
   position: sticky;
   top: 0;
   background: var(--bg-2-solid);
-  /* backdrop-filter removed for perf */
 }
 .lb td.r, .lb th.r { text-align: right; font-variant-numeric: tabular-nums; }
 .lb tr { transition: background 120ms ease; }
@@ -610,9 +633,16 @@ table.lb { width: 100%; border-collapse: collapse; font-size: 14px; }
   font-weight: 700;
   color: var(--dim);
   font-variant-numeric: tabular-nums;
+  font-family: var(--font-mono);
 }
 .lb td.model { color: var(--text); }
-.lb td.elo { color: var(--text); font-weight: 600; }
+.lb td.elo {
+  color: var(--text);
+  font-weight: 700;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.5px;
+}
 .rank-1 { color: var(--gold) !important; font-weight: 800 !important; }
 .rank-1 td { color: var(--gold) !important; }
 .rank-medal {
@@ -623,12 +653,12 @@ table.lb { width: 100%; border-collapse: collapse; font-size: 14px; }
   border-radius: 50%;
   font-size: 11px;
   font-weight: 800;
-  background: linear-gradient(160deg, #4d4530, #2a2618);
+  background: #2b2519;
   color: var(--gold);
-  box-shadow: 0 0 0 1px rgba(255, 197, 71, 0.4), 0 0 14px rgba(255, 197, 71, 0.18);
+  box-shadow: 0 0 0 1px rgba(255, 201, 74, 0.45);
 }
-.rank-medal.silver { background: linear-gradient(160deg, #3a3d4c, #20222c); color: #c7cbd9; box-shadow: 0 0 0 1px #4b4f63; }
-.rank-medal.bronze { background: linear-gradient(160deg, #4a3525, #281a10); color: #e0a37a; box-shadow: 0 0 0 1px #6a4830; }
+.rank-medal.silver { background: #2a2c31; color: #c7cbd9; box-shadow: 0 0 0 1px #4b4f63; }
+.rank-medal.bronze { background: #2c2118; color: #e0a37a; box-shadow: 0 0 0 1px #6a4830; }
 
 .lb-select {
   width: auto !important;
@@ -674,16 +704,16 @@ a.mlink { color: var(--blue); text-decoration: none; }
 }
 
 /* ---------- Selection ---------- */
-::selection { background: rgba(255, 61, 92, 0.35); color: #fff; }
+::selection { background: rgba(255, 106, 43, 0.35); color: #fff; }
 
 /* =========================================================================
-   Accessibility modes + benchmark v1.0 UI
+   Accessibility modes + benchmark UI
    -------------------------------------------------------------------------
    Applied from <html data-* attrs> by lib/prefs.js. Keeping them in CSS
    means no runtime cost and no hydration flash.
    ========================================================================= */
 
-/* ---- Reduced motion: kill every animation + smooth scroll (§15) -------- */
+/* ---- Reduced motion: kill every animation + smooth scroll -------------- */
 html[data-motion="reduced"] *,
 html[data-motion="reduced"] *::before,
 html[data-motion="reduced"] *::after {
@@ -694,20 +724,18 @@ html[data-motion="reduced"] *::after {
 }
 html[data-motion="reduced"] body::after { display: none; }
 html[data-motion="reduced"] .fight-btn::before { display: none; }
-html[data-motion="reduced"] .marquee,
-html[data-motion="reduced"] .ticker-live { animation: none !important; }
 
-/* ---- High contrast: readable text + visible boundaries (§15) ----------- */
+/* ---- High contrast: readable text + visible boundaries ----------------- */
 html[data-contrast="high"] {
   --text:   #ffffff;
-  --text-2: #e6e9f5;
-  --dim:    #c3c8db;
-  --mute:   #9aa0b8;
-  --line:   #5b6288;
-  --line-strong: #8a92bd;
-  --bg-2:   #101223;
-  --bg-2-solid: #0e1020;
-  --bg-3:   #1c2036;
+  --text-2: #f0ece6;
+  --dim:    #cfc8bf;
+  --mute:   #a89f95;
+  --line:   #6b615a;
+  --line-strong: #948a80;
+  --bg-2:   #221e1a;
+  --bg-2-solid: #1a1714;
+  --bg-3:   #2b2521;
 }
 html[data-contrast="high"] .panel { border-width: 2px; }
 html[data-contrast="high"] button,
@@ -717,25 +745,25 @@ html[data-contrast="high"] select,
 html[data-contrast="high"] input { border-width: 2px; }
 html[data-contrast="high"] .vote-row button { font-weight: 700; }
 
-/* ---- Visible keyboard focus everywhere (§15) --------------------------- */
+/* ---- Visible keyboard focus everywhere -------------------------------- */
 :focus-visible {
-  outline: 3px solid var(--gold, #ffc547);
+  outline: 3px solid var(--gold, #ffc94a);
   outline-offset: 2px;
-  border-radius: 6px;
+  border-radius: 4px;
 }
 button:focus-visible,
 a:focus-visible,
 select:focus-visible,
 input:focus-visible,
-summary:focus-visible { outline: 3px solid var(--gold, #ffc547); }
+summary:focus-visible { outline: 3px solid var(--gold, #ffc94a); }
 
 /* Skip link for keyboard + screen-reader users */
 .skip-link {
   position: absolute;
   left: -9999px;
   top: 0;
-  background: var(--gold, #ffc547);
-  color: #06070d;
+  background: var(--gold, #ffc94a);
+  color: #141210;
   padding: 8px 14px;
   font-weight: 700;
   z-index: 200;
@@ -746,41 +774,37 @@ summary:focus-visible { outline: 3px solid var(--gold, #ffc547); }
   top: 8px;
 }
 
-/* ---- Hero: one primary action (§12) ------------------------------------ */
-.hero {
-  padding: 26px 22px 22px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  background:
-    radial-gradient(900px 320px at 12% -10%, rgba(255, 61, 92, 0.16), transparent 60%),
-    radial-gradient(800px 300px at 88% 0%, rgba(79, 168, 255, 0.14), transparent 60%),
-    var(--bg-2-solid);
-  box-shadow: var(--shadow-card);
+/* ---- Masthead: compact broadcast title card (the page's h1) ------------
+   Two-tone STICKBLADE/ARENA matches the brand-kit OG card. Deliberately
+   compact — the fight page is a task canvas, not a campaign landing; the
+   masthead carries identity + the single h1, then gets out of the way. */
+.masthead {
+  padding: 10px 2px 0;
 }
-.hero h1 {
+.mast-title {
   font-family: var(--font-display), var(--font-ui), system-ui, sans-serif;
-  font-size: clamp(26px, 4.4vw, 42px);
-  line-height: 1.1;
-  letter-spacing: 0.5px;
-  margin-bottom: 10px;
-}
-.hero h1 .accent { color: var(--red); }
-.hero p.lede {
-  color: var(--text-2);
-  max-width: 62ch;
-  font-size: 15px;
-  line-height: 1.6;
-}
-.hero-actions {
+  font-size: clamp(30px, 5vw, 52px);
+  font-weight: 800;
+  line-height: 1.0;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text);
   display: flex;
-  gap: 12px;
+  align-items: baseline;
+  gap: 0.35em;
   flex-wrap: wrap;
-  margin-top: 18px;
-  align-items: center;
+  border-bottom: 2px solid var(--red);   /* the OG orange rule */
+  padding-bottom: 10px;
 }
+.mast-title .accent { color: var(--red); text-shadow: none; }
+
+/* ---- Hero (removed 2026-12-14): .hero/.hero h1/.hero p.lede/.hero-actions
+   had zero consumers in app/ or components/ — the Jul 2026 hero was
+   deleted from markup at some point while its CSS stayed behind. The
+   masthead above is the structural replacement. ---- */
 .btn-secondary {
   padding: 12px 18px;
-  border-radius: 10px;
+  border-radius: var(--radius-xs);
   border: 1px solid var(--line-strong);
   background: transparent;
   color: var(--text);
@@ -802,34 +826,7 @@ summary:focus-visible { outline: 3px solid var(--gold, #ffc547); }
   min-height: 44px;
 }
 
-/* ---- Mode tabs: Quick Match vs Research Mode (§2) ---------------------- */
-.mode-tabs {
-  display: inline-flex;
-  gap: 4px;
-  padding: 4px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: rgba(0, 0, 0, 0.25);
-}
-.mode-tab {
-  padding: 8px 14px;
-  border: none;
-  background: transparent;
-  color: var(--dim);
-  border-radius: 7px;
-  cursor: pointer;
-  font-size: 13px;
-  font-weight: 700;
-  letter-spacing: 0.6px;
-  min-height: 38px;
-}
-.mode-tab[aria-selected="true"] {
-  background: var(--bg-3);
-  color: var(--text);
-  box-shadow: inset 0 0 0 1px var(--line-strong);
-}
-
-/* ---- Fighter identity without relying on colour (§15) ------------------ */
+/* ---- Fighter identity without relying on colour ------------------------ */
 .fighter-tag {
   display: inline-flex;
   align-items: center;
@@ -855,7 +852,7 @@ summary:focus-visible { outline: 3px solid var(--gold, #ffc547); }
   border: 1px solid var(--blue);
 }
 
-/* ---- Scorecard + provenance tables (§1, §14) --------------------------- */
+/* ---- Scorecard + provenance tables ------------------------------------ */
 .scorecard {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
@@ -879,12 +876,14 @@ summary:focus-visible { outline: 3px solid var(--gold, #ffc547); }
   font-weight: 700;
   margin-top: 2px;
   word-break: break-word;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
 }
 .prov-table {
   width: 100%;
   border-collapse: collapse;
   font-size: 12px;
-  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-family: var(--font-mono);
 }
 .prov-table td {
   padding: 3px 8px 3px 0;
@@ -894,34 +893,37 @@ summary:focus-visible { outline: 3px solid var(--gold, #ffc547); }
 .prov-table td:last-child { color: var(--text); }
 /* Provenance tables are two-column key/value pairs. On a phone the key
    column has to be allowed to shrink or the whole table pushes the page
-   wider than the viewport (§16). */
+   wider than the viewport. */
 @media (max-width: 720px) {
   .prov-table { font-size: 11.5px; word-break: break-word; }
   .prov-table td:first-child { width: 34%; padding-right: 10px; }
 }
 
-/* ---- Integrity badge (§8) ---------------------------------------------- */
+/* ---- Integrity badge (unified single definition) ----------------------- */
 .badge {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 3px 8px;
-  border-radius: 999px;
-  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: var(--radius-xs);
+  font-size: 10.5px;
   font-weight: 700;
   letter-spacing: 0.8px;
   text-transform: uppercase;
-  border: 1px solid var(--line);
+  border: 1px solid var(--line-strong);
   color: var(--dim);
+  white-space: nowrap;
 }
-.badge.ok { border-color: var(--green); color: var(--green);
-            background: rgba(52, 245, 160, 0.08); }
-.badge.warn { border-color: var(--gold); color: var(--gold);
-              background: rgba(255, 197, 71, 0.08); }
-.badge.bad { border-color: var(--red); color: var(--red);
-             background: rgba(255, 61, 92, 0.08); }
+.badge.ok { border-color: rgba(52, 245, 160, 0.5); color: var(--green);
+            background: rgba(52, 245, 160, 0.07); }
+.badge.warn { border-color: rgba(255, 201, 74, 0.5); color: var(--gold);
+              background: rgba(255, 201, 74, 0.07); }
+.badge.bad { border-color: rgba(255, 83, 71, 0.5); color: var(--danger);
+             background: rgba(255, 83, 71, 0.07); }
+.badge.off { border-color: rgba(255, 143, 87, 0.5); color: var(--red-2);
+             background: rgba(255, 143, 87, 0.07); }
 
-/* ---- Progress bar (§13) ------------------------------------------------- */
+/* ---- Progress bar ------------------------------------------------------ */
 .progress-track {
   height: 6px;
   width: 100%;
@@ -936,11 +938,11 @@ summary:focus-visible { outline: 3px solid var(--gold, #ffc547); }
   transition: width 0.4s ease;
 }
 
-/* ---- Modal (sample fight, §3) ------------------------------------------ */
+/* ---- Modal (sample fight) --------------------------------------------- */
 .modal-backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(3, 4, 10, 0.82);
+  background: rgba(10, 8, 7, 0.85);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -958,154 +960,8 @@ summary:focus-visible { outline: 3px solid var(--gold, #ffc547); }
   box-shadow: var(--shadow-card);
 }
 
-/* ---- Mobile (§16) ------------------------------------------------------ */
-@media (max-width: 720px) {
-  .hero { padding: 18px 14px; }
-  .hero-actions .fight-btn,
-  .hero-actions .btn-secondary { width: 100%; text-align: center; }
-  .scorecard { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .seg { flex-wrap: wrap; }
-  .seg-btn { flex: 1 1 44%; }
-  main { padding-bottom: 40px; }
-}
-@media (max-width: 480px) {
-  .scorecard { grid-template-columns: 1fr; }
-}
-/* /dashboard, /status, /trust — these pages are dense with stat cells and
-   long sentences. Below 720px everything goes single-column, the stat grid
-   collapses to two, and long command blocks scroll instead of overflowing. */
-@media (max-width: 720px) {
-  .dash-grid,
-  .status-grid { grid-template-columns: 1fr !important; }
-  pre, code {
-    white-space: pre-wrap;
-    word-break: break-word;
-    overflow-x: auto;
-  }
-  .site-footer { padding: 18px 12px 32px; }
-}
-
-/* Screen-reader-only utility */
-.sr-only {
-  position: absolute;
-  width: 1px; height: 1px;
-  padding: 0; margin: -1px;
-  overflow: hidden;
-  clip: rect(0, 0, 0, 0);
-  white-space: nowrap;
-  border: 0;
-}
-
-/* ==========================================================================
-   Site chrome — shared nav + footer (action-plan §23/§28/§35).
-   The integrity pages are only credible if they are reachable from every
-   screen, not buried in one footer.
-   ========================================================================== */
-.site-nav {
-  border-bottom: 1px solid var(--line, #1c2030);
-  background: rgba(6, 7, 13, 0.85);
-  backdrop-filter: blur(8px);
-  position: sticky;
-  top: 0;
-  z-index: 40;
-}
-.site-nav-inner {
-  max-width: 1180px;
-  margin: 0 auto;
-  padding: 10px 16px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-}
-.site-nav-brand {
-  font-family: var(--font-display, inherit);
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  font-size: 14px;
-  color: var(--text, #e8ebf2);
-  text-decoration: none;
-  white-space: nowrap;
-}
-.site-nav-links {
-  display: flex;
-  gap: 4px;
-  flex-wrap: wrap;
-}
-.site-nav-link {
-  font-size: 12.5px;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  color: var(--muted, #8b93a7);
-  text-decoration: none;
-  padding: 6px 10px;
-  border-radius: 7px;
-  border: 1px solid transparent;
-  white-space: nowrap;
-}
-.site-nav-link:hover { color: var(--text, #e8ebf2); background: rgba(255,255,255,0.04); }
-.site-nav-link.active {
-  color: var(--gold, #f0c060);
-  border-color: rgba(240, 192, 96, 0.35);
-  background: rgba(240, 192, 96, 0.08);
-}
-.site-nav-tag {
-  max-width: 1180px;
-  margin: 0 auto;
-  padding: 0 16px 8px;
-  font-size: 11.5px;
-  color: var(--muted, #8b93a7);
-}
-.site-footer {
-  border-top: 1px solid var(--line, #1c2030);
-  margin-top: 48px;
-  padding: 22px 16px 40px;
-  text-align: center;
-}
-.site-footer-links {
-  display: flex;
-  gap: 14px;
-  justify-content: center;
-  flex-wrap: wrap;
-  font-size: 12.5px;
-}
-.site-footer-links a { color: var(--muted, #8b93a7); text-decoration: none; }
-.site-footer-links a:hover { color: var(--gold, #f0c060); }
-.site-footer-note {
-  max-width: 720px;
-  margin: 14px auto 0;
-  font-size: 12px;
-  line-height: 1.6;
-  color: var(--muted, #8b93a7);
-}
-@media (max-width: 640px) {
-  .site-nav-inner { padding: 8px 12px; }
-  .site-nav-link { padding: 5px 8px; font-size: 11.5px; }
-  .site-nav-tag { display: none; }
-}
-
-/* Weapon balance marker on the segmented weapon picker (§9). */
-.bal-mark {
-  margin-left: 5px;
-  font-size: 11px;
-  opacity: 0.85;
-}
-.hint.warn {
-  color: var(--gold, #f0c060);
-  border-left: 2px solid var(--gold, #f0c060);
-  padding-left: 8px;
-  font-size: 12px;
-  line-height: 1.55;
-}
-
 /* =========================================================================
-   CONFIGURE / OBSERVE / JUDGE — workflow layer
-   Added with the UI-review pass: the setup panel previously referenced
-   classes (.container, .seg, .chip, .btn, .model-grid…) that did not exist
-   in this file, so every control rendered as a bare browser default at
-   equal visual weight. Everything below is real styling for the stepped
-   setup, the option cards, the progress timeline and the blind vote.
+   Workflow layer — CONFIGURE / OBSERVE / JUDGE
    ========================================================================= */
 
 /* ---------- Action hero: the four-step workflow, up front ---------- */
@@ -1129,14 +985,14 @@ summary:focus-visible { outline: 3px solid var(--gold, #ffc547); }
 }
 .workflow-step[data-active="true"] {
   border-color: var(--red);
-  background: rgba(255, 61, 92, 0.08);
+  background: rgba(255, 106, 43, 0.08);
 }
 .workflow-step .n {
-  font-family: var(--font-display), system-ui, sans-serif;
+  font-family: var(--font-mono);
   font-size: 11px; font-weight: 700; letter-spacing: 1px;
   color: var(--mute);
   border: 1px solid var(--line-strong);
-  border-radius: 4px;
+  border-radius: 3px;
   padding: 1px 5px;
 }
 .workflow-step[data-active="true"] .n { color: var(--red); border-color: var(--red); }
@@ -1150,14 +1006,14 @@ summary:focus-visible { outline: 3px solid var(--gold, #ffc547); }
   border-bottom: 1px solid var(--line); padding-bottom: 10px;
 }
 .step-num {
-  font-family: var(--font-display), system-ui, sans-serif;
+  font-family: var(--font-mono);
   font-size: 12px; font-weight: 700; letter-spacing: 2px;
-  color: var(--red); border: 1px solid rgba(255, 61, 92, 0.4);
-  border-radius: 4px; padding: 1px 7px;
+  color: var(--red); border: 1px solid rgba(255, 106, 43, 0.45);
+  border-radius: 3px; padding: 1px 7px;
 }
 .step-title {
   font-family: var(--font-display), system-ui, sans-serif;
-  font-size: 16px; font-weight: 700; letter-spacing: 2.5px; text-transform: uppercase;
+  font-size: 16px; font-weight: 700; letter-spacing: 2px; text-transform: uppercase;
 }
 .step-desc { font-size: 12.5px; color: var(--dim); margin-left: auto; max-width: 46ch; }
 
@@ -1178,9 +1034,9 @@ summary:focus-visible { outline: 3px solid var(--gold, #ffc547); }
 .card:hover { border-color: var(--line-strong); background: rgba(255, 255, 255, 0.045); }
 .card[aria-checked="true"], .card[aria-pressed="true"] {
   border-color: var(--red);
-  background: rgba(255, 61, 92, 0.10);
+  background: rgba(255, 106, 43, 0.10);
   color: var(--text);
-  box-shadow: inset 0 0 0 1px rgba(255, 61, 92, 0.35);
+  box-shadow: inset 0 0 0 1px rgba(255, 106, 43, 0.35);
 }
 .card .card-name {
   font-family: var(--font-display), system-ui, sans-serif;
@@ -1193,7 +1049,7 @@ summary:focus-visible { outline: 3px solid var(--gold, #ffc547); }
 @media (max-width: 720px) { .zone-picker { grid-template-columns: 1fr; } }
 .zone-svg { width: 100%; height: auto; display: block; }
 .zone-svg .zseg { cursor: pointer; transition: fill 120ms ease, stroke 120ms ease; }
-.zone-svg .zseg[data-on="true"] { fill: rgba(255, 61, 92, 0.55); stroke: var(--red); }
+.zone-svg .zseg[data-on="true"] { fill: rgba(255, 106, 43, 0.55); stroke: var(--red); }
 .zone-svg .zseg:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
 .zone-help { font-size: 12.5px; color: var(--dim); line-height: 1.5; }
 
@@ -1207,7 +1063,7 @@ summary:focus-visible { outline: 3px solid var(--gold, #ffc547); }
 }
 .chip[aria-pressed="true"] {
   border-color: var(--red); color: var(--text);
-  background: rgba(255, 61, 92, 0.12);
+  background: rgba(255, 106, 43, 0.12);
 }
 
 /* ---------- Buttons ---------- */
@@ -1225,10 +1081,10 @@ summary:focus-visible { outline: 3px solid var(--gold, #ffc547); }
 .btn:disabled { opacity: 0.45; cursor: not-allowed; }
 .btn-primary {
   border-color: var(--red);
-  background: linear-gradient(180deg, rgba(255, 61, 92, 0.22), rgba(255, 61, 92, 0.10));
+  background: linear-gradient(180deg, rgba(255, 106, 43, 0.22), rgba(255, 106, 43, 0.10));
   color: #fff;
 }
-.btn-primary:hover:not(:disabled) { background: rgba(255, 61, 92, 0.3); }
+.btn-primary:hover:not(:disabled) { background: rgba(255, 106, 43, 0.3); }
 .btn-ghost { background: transparent; }
 .btn-sm { min-height: 34px; padding: 6px 10px; font-size: 11px; }
 
@@ -1236,7 +1092,7 @@ summary:focus-visible { outline: 3px solid var(--gold, #ffc547); }
 .fightbar { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
 .fight-summary {
   font-size: 12px; color: var(--dim);
-  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-family: var(--font-mono);
   letter-spacing: 0.3px;
 }
 .fight-summary b { color: var(--text-2); font-weight: 600; }
@@ -1245,16 +1101,8 @@ summary:focus-visible { outline: 3px solid var(--gold, #ffc547); }
 .model-meta {
   margin-top: 6px; font-size: 11.5px; color: var(--dim);
   display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
-  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-family: var(--font-mono);
 }
-.badge {
-  font-size: 10px; letter-spacing: 1px; text-transform: uppercase;
-  padding: 2px 6px; border-radius: 4px;
-  border: 1px solid var(--line-strong); color: var(--dim);
-}
-.badge.ok   { color: var(--green); border-color: rgba(52, 245, 160, 0.4); }
-.badge.warn { color: var(--gold);  border-color: rgba(255, 197, 71, 0.4); }
-.badge.off  { color: var(--red-2); border-color: rgba(255, 102, 128, 0.4); }
 
 /* ---------- Progress timeline (wait screen) ---------- */
 .timeline { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
@@ -1273,7 +1121,7 @@ summary:focus-visible { outline: 3px solid var(--gold, #ffc547); }
 .tl-step[data-state="done"] .tl-dot { background: var(--green); }
 .tl-step[data-state="active"] {
   color: var(--text); border-color: var(--red);
-  background: rgba(255, 61, 92, 0.10);
+  background: rgba(255, 106, 43, 0.10);
 }
 .tl-step[data-state="active"] .tl-dot { background: var(--red); animation: tl-pulse 1.4s ease-in-out infinite; }
 @keyframes tl-pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.35; } }
@@ -1284,7 +1132,7 @@ summary:focus-visible { outline: 3px solid var(--gold, #ffc547); }
   border: 1px solid var(--line); border-radius: var(--radius-sm);
   background: rgba(0, 0, 0, 0.28);
   padding: 10px 12px;
-  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-family: var(--font-mono);
   font-size: 12.5px; line-height: 1.75;
   max-height: 220px; overflow-y: auto;
 }
@@ -1296,12 +1144,12 @@ summary:focus-visible { outline: 3px solid var(--gold, #ffc547); }
 .tk-sharp   { color: var(--red-2); font-weight: 700; }
 .tk-lethal  { color: var(--red); font-weight: 700; }
 .tk-kd      { color: var(--blue); font-weight: 700; }
-.tk-fb      { color: var(--gold); background: rgba(255, 197, 71, 0.12); border-radius: 3px; padding: 0 4px; }
+.tk-fb      { color: var(--gold); background: rgba(255, 201, 74, 0.12); border-radius: 3px; padding: 0 4px; }
 
 /* ---------- Stalled-state recovery ---------- */
 .stalled {
-  border: 1px solid rgba(255, 197, 71, 0.45);
-  background: rgba(255, 197, 71, 0.07);
+  border: 1px solid rgba(255, 201, 74, 0.45);
+  background: rgba(255, 201, 74, 0.07);
   border-radius: var(--radius-sm);
   padding: 12px 14px;
   display: flex; gap: 12px; align-items: center; flex-wrap: wrap;
@@ -1324,13 +1172,13 @@ summary:focus-visible { outline: 3px solid var(--gold, #ffc547); }
 .disagree {
   border-left: 3px solid var(--gold);
   padding: 8px 12px; font-size: 12.5px; color: var(--text-2);
-  background: rgba(255, 197, 71, 0.06); border-radius: 0 var(--radius-xs) var(--radius-xs) 0;
+  background: rgba(255, 201, 74, 0.06); border-radius: 0 var(--radius-xs) var(--radius-xs) 0;
 }
 
 /* ---------- Filter bar + summary ---------- */
 .filter-bar { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); }
 .filter-summary {
-  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-family: var(--font-mono);
   font-size: 12px; color: var(--text-2);
   padding: 8px 12px; border: 1px dashed var(--line-strong); border-radius: var(--radius-xs);
 }
@@ -1343,7 +1191,7 @@ summary:focus-visible { outline: 3px solid var(--gold, #ffc547); }
 }
 .why dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 14px; margin: 0; }
 .why dt { color: var(--dim); }
-.why dd { margin: 0; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
+.why dd { margin: 0; font-family: var(--font-mono); }
 
 /* ---------- History cards ---------- */
 .hist { display: grid; gap: 10px; }
@@ -1355,10 +1203,10 @@ summary:focus-visible { outline: 3px solid var(--gold, #ffc547); }
 .hist-top { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; align-items: baseline; }
 .hist-meta {
   display: flex; gap: 8px; flex-wrap: wrap;
-  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-family: var(--font-mono);
   font-size: 11.5px; color: var(--dim);
 }
-.hist-meta span { border: 1px solid var(--line); border-radius: 4px; padding: 1px 6px; }
+.hist-meta span { border: 1px solid var(--line); border-radius: 3px; padding: 1px 6px; }
 
 /* ---------- Empty states ---------- */
 .empty {
@@ -1377,29 +1225,45 @@ summary:focus-visible { outline: 3px solid var(--gold, #ffc547); }
 .marker.sharp { background: var(--red-2); }
 .marker.lethal { background: var(--red); height: 14px; top: 0; }
 
-/* ---------- Accessibility: visible focus for everything ---------- */
-a:focus-visible, button:focus-visible, select:focus-visible,
-input:focus-visible, summary:focus-visible, [tabindex]:focus-visible {
-  outline: 2px solid var(--gold);
-  outline-offset: 2px;
-  border-radius: 4px;
+/* ---------- Utilities ---------- */
+.mono { font-family: var(--font-mono); }
+.sr-only,
+.visually-hidden {
+  position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+  overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
 }
 
-/* ---------- Mobile: full-width tap targets, no hover-only affordances ---------- */
+/* =========================================================================
+   Mobile — full-width tap targets, single-column vote, no hover-only
+   affordances. NOTE: the pre-overhaul rule set `flex-direction: column` on
+   .vote-row, which is a GRID — a no-op that left three cramped columns on
+   phones. Grid columns now collapse properly.
+   ========================================================================= */
 @media (max-width: 720px) {
+  .hero { padding: 18px 14px; }
+  .hero-actions .fight-btn,
+  .hero-actions .btn-secondary { width: 100%; text-align: center; }
+  .scorecard { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  main { padding-bottom: 40px; }
   .cards { grid-template-columns: 1fr 1fr; }
   .fightbar { flex-direction: column; align-items: stretch; }
   .fightbar .btn, .fightbar .fight-btn { width: 100%; }
-  .vote-row { flex-direction: column; }
+  .vote-row { grid-template-columns: 1fr; }
   .vote-row button { width: 100%; }
   .step-desc { margin-left: 0; }
   .controls { flex-wrap: wrap; }
   .controls button, .controls select { flex: 1 1 auto; }
+  /* /dashboard, /status, /trust — dense stat pages: single column below
+     720px; long command blocks scroll instead of overflowing. */
+  .dash-grid,
+  .status-grid { grid-template-columns: 1fr !important; }
+  pre, code {
+    white-space: pre-wrap;
+    word-break: break-word;
+    overflow-x: auto;
+  }
+  .site-footer { padding: 18px 12px 32px; }
 }
-
-/* ---------- Utilities ---------- */
-.mono { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
-.sr-only {
-  position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
-  overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+@media (max-width: 480px) {
+  .scorecard { grid-template-columns: 1fr; }
 }
