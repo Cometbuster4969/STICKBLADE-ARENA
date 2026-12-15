@@ -12,7 +12,7 @@
 > Never delete deprioritized items — keep them as ledger entries so future
 > sessions don't re-propose them.
 
-**Last updated:** 2026-10-31 · post-merge README refresh on `arena/2beff0c1-stickblade-arena`; PR #14 is merged, deployment/migration status remains unverified.
+**Last updated:** 2026-12-14 · UI overhaul foundation on `arena/6738d11a-stickblade-arena`; PR opened for review. (Prior: 2026-10-31 · post-merge README refresh on `arena/2beff0c1-stickblade-arena`; PR #14 merged.)
 
 **Historical self-assessed grades (2026-09-08; not current independent validation):** Codebase 8.8 (was 8.4) · Security 8.7 · Research 8.6 (was 8.2)
 
@@ -191,6 +191,51 @@ curl -s https://raw.githubusercontent.com/Cometbuster4969/STICKBLADE-ARENA/main/
 
 Reverse chronological. Every ship gets: date · commit(s) · one-line summary.
 Long commits get a "Why it mattered" note.
+
+### UI overhaul foundation — broadcast-desk design system v2 (Dec 14, 2026; `arena/6738d11a-stickblade-arena`)
+
+- **What:** replaced the June 2026 cyberpunk skin with a v2 system in
+  `stickblade-web/app/globals.css` — thesis: "a warm-charcoal broadcast
+  desk: monumental scoreboard typography over instrument-panel charcoal,
+  tabular data rhythm, and a single blade-orange signal — exact and
+  ceremonial, never arcade." Tokens: `--red` slot becomes brand blade
+  orange `#ff6a2b`, new `--danger #ff5347` keeps failure states truthful,
+  `--gold` shifts to `#ffc94a` (separates from orange), warm neutrals,
+  radius grammar 14/10/8 → 8/6/4, flat rules-before-shadows, `--font-mono`
+  role for all data. Net −122 lines: dead CSS dropped (`.site-head`,
+  `.site-foot`, the orphaned `.hero*` family, `.seg*`, `.mode-tabs*`,
+  `.model-grid`, `.glow-green`, duplicate `.sr-only`/focus/`.badge`).
+- **Why:** the Sept 2026 brand kit (orange swordsman on warm charcoal —
+  see `public/android-chrome-512x512.png`, `og-image.png`) never matched
+  the site's red-on-blue-black; the OG card already speaks broadcast with
+  a two-tone STICKBLADE/ARENA lockup. Debt found along the way: mobile
+  `.vote-row` "fix" was `flex-direction` on a grid (no-op), `.container`
+  was referenced by four pages with no rule, and 13 of 14 pages shipped
+  zero `<h1>` (homepage onboarding is localStorage-gated, so SSR had no
+  heading — caught by `ui_quality_lint` heading-h1 MAJOR).
+- **Structural:** compact homepage masthead h1 (OG two-tone lockup,
+  copy-free); DocPage titles → h1 (five research pages); OnboardingCard
+  h3 → h2 for heading order; explicit `.container`; `.vote-row` mobile
+  collapses via `grid-template-columns`; unified badge; `100dvh`;
+  themeColor follows the new ground; SiteNav brand two-tone, copy
+  unchanged.
+- **Preserved deliberately:** fighter `--green/--blue` (blindness
+  contract + coin-flip logic in player.js), no backdrop-filter, static
+  grid, CLS min-height reservation, self-hosted fonts/CSP-safe, a11y
+  floor (skip link, gold focus, data-contrast/data-motion, fighter
+  hatch patterns), motion dial stays 2 (the 2026-06 GPU lesson), and all
+  routes/copy/behavior/~10 fight-page states. Dials: variance 6,
+  motion 2, density 6.
+- **Evidence:** `npm run build` exit 0 with 17 routes prerendered; all
+  probed routes HTTP 200 on the dev server; `ui_quality_lint` —
+  critical=0, sole remaining major is the progress bar's determinate
+  `width` transition (accepted: width IS the information there);
+  brace/paren balance checks pass on every edited file.
+- **Not done:** page-level recomposition (h1 for leaderboard/history/
+  status/trust/dashboard; tournament has a double h1); e2e not run
+  locally (Playwright browser CDN blocked in this sandbox — CI is the
+  rendered gate); pytest not rerun this session (UI-only changes;
+  `.venv` was recreated for the local backend preview).
 
 ### Supplied defect-audit follow-up (Oct 31, 2026; local branch)
 
