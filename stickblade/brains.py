@@ -413,12 +413,18 @@ def _buddies_for(brain, k=2):
     Returns [] for non-OpenRouter brains.
     """
     model_id = getattr(brain, "model", None)
-    if not model_id or "/" not in model_id:
+    is_groq = isinstance(brain, GroqBrain)
+    if not model_id or (not is_groq and "/" not in model_id):
         return []
     if not C.OPENROUTER_API_KEY and not C.GROQ_API_KEY:
         return []                           # no key, can't construct buddies
-    tier = _MODEL_TIER.get(model_id, "mid") # unknown ids default to mid tier
-    pool = [m for m in _BUDDY_POOLS.get(tier, []) if m != model_id]
+    lookup_id = (
+        "groq:" + model_id
+        if is_groq and not model_id.startswith("groq:")
+        else model_id
+    )
+    tier = _MODEL_TIER.get(lookup_id, "mid") # unknown ids default to mid tier
+    pool = [m for m in _BUDDY_POOLS.get(tier, []) if m != lookup_id]
     # Skip buddies whose provider key isn't configured so we never build
     # dead httpx.Client pools that immediately 401.
     pool = [m for m in pool
@@ -431,7 +437,7 @@ def _buddies_for(brain, k=2):
     # original 429s it's almost always because that specific provider is
     # throttling globally, so a same-provider buddy will 429 too. Falling
     # back to a different provider is the only way to recover.
-    origin_prov = _PROVIDER_HOST.get(model_id, "")
+    origin_prov = _PROVIDER_HOST.get(lookup_id, "")
     if origin_prov:
         pool.sort(key=lambda m: _PROVIDER_HOST.get(m, "") == origin_prov)
     return pool[:k]

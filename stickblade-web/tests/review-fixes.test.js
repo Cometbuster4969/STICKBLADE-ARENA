@@ -1,7 +1,41 @@
 /* eslint-disable no-undef */
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 
+const apiMocks = vi.hoisted(() => ({
+  getModels: vi.fn(),
+  createMatch: vi.fn(),
+  getMatch: vi.fn(),
+  getReplay: vi.fn(),
+  postVote: vi.fn(),
+  getLeaderboard: vi.fn(),
+  getLeaderboardObjective: vi.fn(),
+  startKeepalive: vi.fn(() => () => {}),
+  getIntegrity: vi.fn(),
+  getDataQuality: vi.fn(),
+}));
+
+vi.mock("@/lib/api", () => apiMocks);
+vi.mock("@/components/ReplayPlayer", () => ({
+  default: () => <div data-testid="replay-player" />,
+}));
+vi.mock("@/components/WaitPanel", () => ({
+  default: ({ matchId, cancelToken, onReady }) => (
+    <button
+      data-testid="finish-match"
+      data-cancel-token={cancelToken || ""}
+      onClick={() => onReady(matchId, null)}
+    >
+      Finish
+    </button>
+  ),
+}));
+vi.mock("@/components/SiteNav", () => ({
+  default: () => null,
+  SiteFooter: () => null,
+}));
+
+import Home from "@/app/page";
 import VotePanel from "@/components/VotePanel";
 import { displayName } from "@/lib/models";
 import { readPredictStreak, writePredictStreak, PREDICT_STREAK_KEY } from "@/lib/prefs";
@@ -10,6 +44,30 @@ import { tieBands } from "@/lib/rating-bands.mjs";
 describe("review regression fixes (frontend)", () => {
   beforeEach(() => {
     localStorage.clear();
+    vi.clearAllMocks();
+    apiMocks.getModels.mockResolvedValue([
+      { id: "mock:duelist", name: "Duelist", no_api: true },
+      { id: "mock:berserker", name: "Berserker", no_api: true },
+    ]);
+    apiMocks.createMatch.mockResolvedValue({ match_id: "m1", cancel_token: "tok-1" });
+    apiMocks.getReplay.mockResolvedValue({
+      meta: { blind: true, fallback_turns: 0, total_turns: 2 },
+      frames: [[100, 100, 1, 0]],
+      events: [],
+      thoughts: [],
+    });
+    apiMocks.postVote.mockResolvedValue({
+      engine_winner_side: "a",
+      model_a: "mock:duelist",
+      model_b: "mock:berserker",
+    });
+    apiMocks.getLeaderboard.mockResolvedValue([]);
+    apiMocks.getLeaderboardObjective.mockResolvedValue([]);
+    apiMocks.getIntegrity.mockResolvedValue(null);
+    apiMocks.getDataQuality.mockResolvedValue({
+      summary: { evidence_level: "scripted_only", total_matches: 2 },
+      models: [],
+    });
   });
 
   it("VotePanel renders predictionLocked and integrityNote props", () => {
@@ -53,5 +111,32 @@ describe("review regression fixes (frontend)", () => {
     expect(bands[25].letter).toBe("z");
     expect(bands[26].letter).toBe("aa");
     expect(bands[27].letter).toBe("ab");
+  });
+
+  it("Home.vote() unwraps getDataQuality().summary so DataQualityBanner stays accurate", async () => {
+    render(<Home />);
+    await waitFor(() => {
+      expect(screen.getByText(/Scripted baseline only/i)).toBeTruthy();
+    });
+
+    const fightBtn = screen.getByRole("button", { name: /FIGHT/i });
+    await waitFor(() => expect(fightBtn.disabled).toBe(false));
+    fireEvent.click(fightBtn);
+
+    const finishBtn = await screen.findByTestId("finish-match");
+    expect(finishBtn.getAttribute("data-cancel-token")).toBe("tok-1");
+    fireEvent.click(finishBtn);
+
+    const voteGroup = await screen.findByRole("group", { name: /Tactical vote/i });
+    fireEvent.click(within(voteGroup).getByRole("button", { name: /Fighter A/i }));
+    const submitVote = await screen.findByRole("button", { name: /Submit vote/i });
+    fireEvent.click(submitVote);
+
+    await waitFor(() => {
+      expect(apiMocks.postVote).toHaveBeenCalledTimes(1);
+      expect(apiMocks.getDataQuality.mock.calls.length).toBeGreaterThanOrEqual(2);
+    });
+    expect(screen.getByText(/Scripted baseline only/i)).toBeTruthy();
+    expect(screen.queryByText(/Real-provider data/i)).toBeNull();
   });
 });

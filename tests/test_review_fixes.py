@@ -345,3 +345,70 @@ def test_extract_json_handles_trailing_braces_and_buddies_respect_keys(monkeypat
     b = types.SimpleNamespace(model="google/gemma-4-31b-it:free")
     buddies = brains._buddies_for(b, k=10)
     assert all(not m.startswith("groq:") for m in buddies)
+
+
+def test_groq_buddies_for_handles_unslashed_and_slashed_ids(monkeypatch):
+    monkeypatch.setattr(C, "OPENROUTER_API_KEY", "test-or")
+    monkeypatch.setattr(C, "GROQ_API_KEY", "test-groq")
+    monkeypatch.setattr(brains, "_COOLDOWN", {})
+
+    unslashed = brains.GroqBrain.__new__(brains.GroqBrain)
+    unslashed.model = "llama-3.3-70b-versatile"
+    buddies_u = brains._buddies_for(unslashed, k=10)
+    assert buddies_u
+    assert "groq:llama-3.3-70b-versatile" not in buddies_u
+
+    slashed = brains.GroqBrain.__new__(brains.GroqBrain)
+    slashed.model = "openai/gpt-oss-120b"
+    buddies_s = brains._buddies_for(slashed, k=10)
+    assert buddies_s
+    assert "groq:openai/gpt-oss-120b" not in buddies_s
+    assert "openai/gpt-oss-120b" not in buddies_s
+
+
+def test_supabase_is_cancelled_select_and_finish_allows_null_cancelled():
+    st = storage_supabase.SupabaseStorage(url="https://database.invalid", key="test")
+    st.http.close()
+    seen = []
+    rows_by_id = {
+        "m-null": {"id": "m-null", "cancelled": None, "status": "running"},
+        "m-cancel": {"id": "m-cancel", "cancelled": True, "status": "error"},
+    }
+
+    def handler(req):
+        seen.append(req)
+        mid = req.url.params.get("id", "")[3:]
+        row = rows_by_id.get(mid)
+        if req.method == "GET":
+            assert req.url.params.get("select") == "cancelled"
+            return httpx.Response(200, json=[{"cancelled": row["cancelled"]}] if row else [])
+        if req.method == "PATCH":
+            assert req.url.params.get("or") == "(cancelled.eq.false,cancelled.is.null)"
+            if not row or row["cancelled"] is True:
+                return httpx.Response(200, json=[])
+            return httpx.Response(200, json=[{**row, "status": "done"}])
+        return httpx.Response(200, json={})
+
+    st.http = httpx.Client(transport=httpx.MockTransport(handler))
+    assert st.is_cancelled("m-null") is False
+    assert st.is_cancelled("m-cancel") is True
+    assert st.finish_match("m-null", "a", "kill", 2, {"meta": {}, "frames": []}) is True
+    assert st.finish_match("m-cancel", "a", "kill", 2, {"meta": {}, "frames": []}) is False
+    st.http.close()
+
+
+def test_cancel_token_secret_env_override():
+    import subprocess
+    env = {**os.environ, "CANCEL_TOKEN_SECRET": "shared-worker-secret-test",
+           "PYTHONPATH": str(ROOT / "stickblade")}
+    code = "import runtime; print(runtime.cancel_token_for('match-123'))"
+    r1 = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, check=True)
+    r2 = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, check=True)
+    tok1 = r1.stdout.strip().splitlines()[-1]
+    tok2 = r2.stdout.strip().splitlines()[-1]
+    assert len(tok1) == 32 and tok1 == tok2
+
+    env_other = {**env, "CANCEL_TOKEN_SECRET": "different-worker-secret"}
+    r3 = subprocess.run([sys.executable, "-c", code], env=env_other, capture_output=True, text=True, check=True)
+    assert r3.stdout.strip().splitlines()[-1] != tok1
+

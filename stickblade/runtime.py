@@ -61,11 +61,16 @@ def _safe_err(e) -> str:
     return s or "internal error"
 
 
-# Per-process secret used to derive stateless match-cancel tokens returned to
-# the client that created a match. Lets owners cancel their own queued/running
-# matches without allowing anonymous callers to cancel other users' matches,
-# and without retaining per-match tokens in memory after matches finish.
-_CANCEL_SECRET = secrets.token_bytes(32)
+# Secret used to derive stateless match-cancel tokens returned to the client
+# that created a match. Set CANCEL_TOKEN_SECRET in production so in-flight
+# tokens survive restarts and remain valid across multiple workers; falls back
+# to a random per-process secret in single-process dev/test environments.
+_env_cancel_secret = os.environ.get("CANCEL_TOKEN_SECRET", "").strip()
+_CANCEL_SECRET = (
+    _env_cancel_secret.encode("utf-8")
+    if _env_cancel_secret
+    else secrets.token_bytes(32)
+)
 
 
 def cancel_token_for(mid: str) -> str:

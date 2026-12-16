@@ -309,7 +309,9 @@ export default function Home() {
         .then((rows) => setObjective(Object.fromEntries(
           (rows || []).map((r) => [r.model, r]))))
         .catch(() => {});
-      getDataQuality(sh, wp, md, ar, bf === "true").then(setQuality).catch(() => {});
+      getDataQuality(sh, wp, md, ar, bf === "true")
+        .then((d) => setQuality(d?.summary || null))
+        .catch(() => {});
     } catch (e) {
       setVoteChoice(null);
       setError(e.message);
