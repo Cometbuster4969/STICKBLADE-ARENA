@@ -12,14 +12,18 @@ import { useEffect, useMemo, useRef, useState } from "react";
    killcam needed a player-side change (it re-arms the slow-mo treatment). */
 let playerScriptPromise = null;
 function loadPlayerScript() {
-  if (typeof window === "undefined") return Promise.reject();
+  if (typeof window === "undefined") return Promise.reject(new Error("no window"));
   if (window.initPlayer) return Promise.resolve();
   if (!playerScriptPromise) {
     playerScriptPromise = new Promise((res, rej) => {
       const s = document.createElement("script");
       s.src = "/player.js";
       s.onload = res;
-      s.onerror = rej;
+      s.onerror = () => {
+        playerScriptPromise = null;
+        s.remove();
+        rej(new Error("Failed to load replay player script (/player.js)."));
+      };
       document.head.appendChild(s);
     });
   }
@@ -39,6 +43,7 @@ export default function ReplayPlayer({ replay }) {
   const [debug, setDebug] = useState(false);
   // Turn-marker / decisive-hit navigation (other branch)
   const [markers, setMarkers] = useState(true);
+  const [loadError, setLoadError] = useState(null);
 
   const total = replay?.frames?.length || 0;
 
@@ -48,6 +53,10 @@ export default function ReplayPlayer({ replay }) {
     [replay]
   );
   const [turnIdx, setTurnIdx] = useState(0);
+
+  useEffect(() => {
+    setTurnIdx(0);
+  }, [replay]);
 
   // Decisive hit: last lethal event, else the biggest hit.
   const killFrame = useMemo(() => {
@@ -66,9 +75,14 @@ export default function ReplayPlayer({ replay }) {
   useEffect(() => {
     let cancelled = false;
     if (!replay) return;
-    loadPlayerScript().then(() => {
-      if (!cancelled) window.initPlayer(replay);
-    });
+    setLoadError(null);
+    loadPlayerScript()
+      .then(() => {
+        if (!cancelled) window.initPlayer(replay);
+      })
+      .catch((e) => {
+        if (!cancelled) setLoadError(e?.message || "Failed to initialize replay player.");
+      });
     return () => {
       cancelled = true;
       if (window.__sbPlayer) window.__sbPlayer.destroy();
@@ -103,6 +117,11 @@ export default function ReplayPlayer({ replay }) {
 
   return (
     <div ref={holderRef} style={{ width: "100%" }}>
+      {loadError && (
+        <div className="status" role="alert" style={{ marginBottom: 8 }}>
+          ✖ {loadError}
+        </div>
+      )}
       {/* hidden sinks the player writes match info into */}
       <span id="subtitle" style={{ display: "none" }} />
       <span id="cardResult" style={{ display: "none" }} />

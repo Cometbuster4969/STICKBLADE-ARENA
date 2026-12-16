@@ -286,7 +286,8 @@ def fit_with_ci(pairs, bootstraps: int = 200, ridge: float = DEFAULT_RIDGE,
         for node in g:
             comp_id[node] = i
 
-    base = bradley_terry(pairs, ridge=ridge)
+    base = {k: v for k, v in bradley_terry(pairs, ridge=ridge).items()
+            if k != "_nu"}
     if not base:
         return []
 
@@ -300,7 +301,8 @@ def fit_with_ci(pairs, bootstraps: int = 200, ridge: float = DEFAULT_RIDGE,
         sample = [pairs[i]
                   for u in (units[rng.randrange(n_units)] for _ in range(n_units))
                   for i in u]
-        fit = bradley_terry(sample, ridge=ridge)
+        fit = {k: v for k, v in bradley_terry(sample, ridge=ridge).items()
+               if k != "_nu"}
         for m, t in fit.items():
             draw_curves.setdefault(m, []).append(t)
         for m in draw_curves:

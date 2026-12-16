@@ -87,3 +87,51 @@ export function getVoterTier() {
 export function setVoterTier(tier) {
   write(TIER_KEY, tier === "expert" ? "expert" : "casual");
 }
+
+
+// ------------------------------------------------------- predict streak
+// Canonical storage key shared by / and /replay. Reads legacy formats
+// (`sba.predictStreak` scalar + `sba.predictBest`/`Wins`/`Total` OR
+// `sb.predictStreak.v1` JSON) so existing users don't lose history.
+export const PREDICT_STREAK_KEY = "sb.predictStreak.v1";
+const LEGACY_STREAK_KEYS = {
+  cur: "sba.predictStreak",
+  best: "sba.predictBest",
+  wins: "sba.predictWins",
+  total: "sba.predictTotal",
+};
+const EMPTY_STREAK = { cur: 0, best: 0, wins: 0, total: 0 };
+
+export function readPredictStreak() {
+  if (typeof window === "undefined") return { ...EMPTY_STREAK };
+  const raw = read(PREDICT_STREAK_KEY);
+  if (raw) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === "object") {
+        return {
+          cur: Number(parsed.cur) || 0,
+          best: Number(parsed.best) || 0,
+          wins: Number(parsed.wins) || 0,
+          total: Number(parsed.total) || 0,
+        };
+      }
+    } catch { /* fall through to legacy keys */ }
+  }
+  const cur = parseInt(read(LEGACY_STREAK_KEYS.cur) || "0", 10) || 0;
+  const best = parseInt(read(LEGACY_STREAK_KEYS.best) || "0", 10) || 0;
+  const wins = parseInt(read(LEGACY_STREAK_KEYS.wins) || "0", 10) || 0;
+  const total = parseInt(read(LEGACY_STREAK_KEYS.total) || "0", 10) || 0;
+  return { cur, best, wins, total };
+}
+
+export function writePredictStreak(streak) {
+  const next = {
+    cur: Number(streak?.cur) || 0,
+    best: Number(streak?.best) || 0,
+    wins: Number(streak?.wins) || 0,
+    total: Number(streak?.total) || 0,
+  };
+  write(PREDICT_STREAK_KEY, JSON.stringify(next));
+  return next;
+}

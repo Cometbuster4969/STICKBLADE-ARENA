@@ -23,7 +23,7 @@ Local: `http://localhost:8000` (or same-origin `/api` through the Next dev proxy
 | GET | `/api/data_quality` | Evidence report for a cell (`sharp`, `weapon`, `mode`, `arena`, `blindfolded`): `summary.evidence_level` ∈ `no_data`/`unidentified`/`scripted_only`/`insufficient_real`/`real`, counts by evidence class, real ranked matches, fallback / silent-fallback / unidentified / token-missing counts, token coverage, last match; `models[]` with per-model `evidence`, `status` (`ranking_eligible`/`exploratory_only`/`reference_baseline`) and counts; `labels` for display; benchmark/physics/prompt version + fingerprint. |
 | GET | `/api/metrics` | Operational counters: matches/votes, latency percentiles, fallback rate, error breakdown. |
 | GET | `/api/integrity/{match_id}` | Replay audit **plus** the anti-gaming verdict for one match. |
-| GET | `/api/weapons` | Weapon catalogue with zones and empirical balance status (`balanced` / `provisional` / `asymmetric`). |
+| GET | `/api/weapons` | Weapon catalogue with zones and empirical balance status (`withdrawn` — historical bot-sweep balance verdicts were retracted in `research/balance_report.json`). |
 
 ## Matches
 
@@ -32,7 +32,7 @@ Local: `http://localhost:8000` (or same-origin `/api` through the Next dev proxy
 | GET | `/api/models` | Roster: LLMs, scripted bots, mocks. |
 | POST | `/api/match` | Start a match. Body: `model_a`, `model_b`, `sharp[]`, `weapon`, `mode`, `arena`, `blindfolded`, `match_length` (`sprint`/`standard`/`full`), `fallback_policy` (`strict`/`operational`/`demo`), `seed`, optional `flip` (`null` = random canvas sides, default; `false`/`true` pins `model_a` to left/right — used by research batches so seeded fights replay with balanced sides), optional `api_key` (BYOK). Returns `match_id`. |
 | GET | `/api/match/{match_id}` | Status. **Pre-vote payload is restricted** to `{turn, action_a, action_b, hits, hp_a, hp_b, status}` — no model names, no thoughts. |
-| POST | `/api/match/{match_id}/cancel` | Cancel a queued or running match; it is marked cancelled and never ranked. |
+| POST | `/api/match/{match_id}/cancel` | Cancel a queued or running match; requires the per-match `X-Cancel-Token` returned by `POST /api/match` (or admin auth). It is marked cancelled and never ranked. |
 | GET | `/api/replay/{match_id}` | Full replay (frames, events, thoughts, provenance, action log). Blind until voted. |
 | POST | `/api/vote/{match_id}` | Cast the vote. Body: `choice` (`a`/`b`/`draw`) plus optional `execution`, `entertainment`, `deserved` and `confidence` (1–5). **Only `choice` is ranked.** Response reveals the models and the Elo delta. |
 

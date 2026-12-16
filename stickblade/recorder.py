@@ -311,7 +311,7 @@ class ReplayRecorder:
             torso_idx = BODY_ORDER.index("torso")
         except ValueError:
             torso_idx = 0   # if 'torso' isn't in BODY_ORDER anymore, fallback
-        stride = len(BODY_ORDER) + (5 if m.weapon == "flail" else 0)  # FLAIL_EXTRA=5
+        stride = len(BODY_ORDER) + (len(FLAIL_EXTRA) if m.weapon == "flail" else 0)
         f1_torso_off = 4 + torso_idx * 3
         f2_torso_off = 4 + stride * 3 + torso_idx * 3
         total_d = 0.0
@@ -370,7 +370,10 @@ class ReplayRecorder:
                 "stickblade/. Cannot bake standalone HTML replay.")
         with open(player_path) as f:
             player_js = f.read()
-        data = json.dumps(self.build(), separators=(",", ":"))
+        data = (json.dumps(self.build(), separators=(",", ":"))
+                .replace("<", "\\u003c")
+                .replace("\u2028", "\\u2028")
+                .replace("\u2029", "\\u2029"))
         html = html.replace("/*__PLAYER_JS__*/", player_js)
         html = html.replace("/*__REPLAY_DATA__*/null", data)
         with open(path, "w") as f:

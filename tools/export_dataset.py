@@ -329,13 +329,20 @@ def to_jsonl(table, rows):
                      for r in rows) + ("\n" if rows else "")
 
 
+def _csv_safe(value):
+    if isinstance(value, str) and value and value[0] in ("=", "+", "-", "@", "\t", "\r"):
+        return "'" + value
+    return value
+
+
 def to_csv(table, rows):
     buf = io.StringIO()
-    w = csv.DictWriter(buf, fieldnames=_cols(table), extrasaction="ignore",
+    cols = _cols(table)
+    w = csv.DictWriter(buf, fieldnames=cols, extrasaction="ignore",
                        restval="")
     w.writeheader()
     for r in rows:
-        w.writerow(r)
+        w.writerow({c: _csv_safe(r.get(c)) for c in cols})
     return buf.getvalue()
 
 

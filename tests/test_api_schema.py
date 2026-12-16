@@ -265,16 +265,23 @@ def test_ranking_ineligible_match_does_not_move_elo():
 
 
 def test_cancel_stops_a_running_match():
-    mid = CLIENT.post("/api/match", json={"model_a": "mock:duelist",
-                                          "model_b": "mock:berserker",
-                                          "sharp": ["tip"],
-                                          "match_length": "full"}).json()["match_id"]
-    c = CLIENT.post(f"/api/match/{mid}/cancel").json()
+    created = CLIENT.post("/api/match", json={"model_a": "mock:duelist",
+                                              "model_b": "mock:berserker",
+                                              "sharp": ["tip"],
+                                              "match_length": "full"}).json()
+    mid = created["match_id"]
+    token = created["cancel_token"]
+    assert CLIENT.post(f"/api/match/{mid}/cancel").status_code == 403
+    assert CLIENT.post(f"/api/match/{mid}/cancel",
+                       headers={"X-Cancel-Token": "wrong"}).status_code == 403
+    c = CLIENT.post(f"/api/match/{mid}/cancel",
+                    headers={"X-Cancel-Token": token}).json()
     assert c["cancelled"] is True
     st = CLIENT.get(f"/api/match/{mid}").json()
     assert st["status"] == "error"
     # cancelling a finished match is a no-op, not an error
-    assert CLIENT.post(f"/api/match/{mid}/cancel").json()["cancelled"] is False
+    assert CLIENT.post(f"/api/match/{mid}/cancel",
+                       headers={"X-Cancel-Token": token}).json()["cancelled"] is False
 
 
 def test_export_supports_json_jsonl_and_csv():

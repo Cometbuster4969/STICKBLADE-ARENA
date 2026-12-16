@@ -2,6 +2,16 @@
  * Sweep by lower bound (not point estimate); a wide late interval may bridge
  * previously disjoint intervals. Group order and row order use rating instead.
  */
+function bandLabel(index) {
+  let n = index;
+  let out = "";
+  do {
+    out = String.fromCharCode(97 + (n % 26)) + out;
+    n = Math.floor(n / 26) - 1;
+  } while (n >= 0);
+  return out;
+}
+
 export function tieBands(rows) {
   const valid = [], unknown = [];
   for (const r of rows) {
@@ -19,5 +29,5 @@ export function tieBands(rows) {
   groups.push(...unknown.map(r=>({rows:[r]})));
   groups.forEach(g=>g.rows.sort((a,b)=>b.rating-a.rating));
   groups.sort((a,b)=>b.rows[0].rating-a.rows[0].rating);
-  return groups.map((g,i)=>({letter:String.fromCharCode(97+i), rows:g.rows}));
+  return groups.map((g,i)=>({letter:bandLabel(i), rows:g.rows}));
 }

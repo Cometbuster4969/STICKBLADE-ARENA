@@ -19,7 +19,7 @@ import config as C
 from runtime import (
     store, jobs, tournament_jobs, MATCH_MODES, MATCH_FLIP, MATCH_API_KEYS,
     BLIND_NAMES, _obs_bump, _obs_error, _obs_latency, _row_get, _safe_err,
-    _live_init, _live_set, _live_clear, _live_publish_turn,
+    _live_init, _live_set, _live_clear, _live_publish_turn, _live_snapshot,
 )
 
 
@@ -100,9 +100,8 @@ def run_simulation(mid):
             from brains import pre_fight_quip
             name_left  = "Fighter A" if m["blind"] else C.ARENA_MODELS.get(slot_left, slot_left)
             name_right = "Fighter B" if m["blind"] else C.ARENA_MODELS.get(slot_right, slot_right)
-            weap = MATCH_MODES.get(mid, {}).get("weapon", "sword")
-            quip_a = pre_fight_quip(match.b1, name_right, weapon=weap)
-            quip_b = pre_fight_quip(match.b2, name_left,  weapon=weap)
+            quip_a = pre_fight_quip(match.b1, name_right, weapon=weapon)
+            quip_b = pre_fight_quip(match.b2, name_left,  weapon=weapon)
             rec.set_quips(quip_a, quip_b)
             # Publish to the wait-screen the instant they're ready — these
             # generate BEFORE the physics loop starts, so users see the
@@ -149,12 +148,24 @@ def run_simulation(mid):
                                    match.f1, match.f2, flip)
                 last_published += 1
         last_phase = None
+        last_cancel_poll = 0.0
+        def _is_cancelled():
+            nonlocal last_cancel_poll
+            snap = _live_snapshot(mid)
+            if snap and snap.get("cancelled"):
+                return True
+            now = _t.time()
+            if now - last_cancel_poll >= 1.0:
+                last_cancel_poll = now
+                if store.is_cancelled(mid):
+                    return True
+            return False
         while match.phase != Match.PH_OVER and _t.time() < deadline \
                 and sim_frames < 60 * 60 * 10:
-            # User-initiated cancel (action-plan §13). Checked every frame
-            # while we're waiting on inference; we can't interrupt an
-            # in-flight HTTP call, but we never start the next turn.
-            if store.is_cancelled(mid):
+            # User-initiated cancel (action-plan §13). Fast-path checks
+            # in-memory LIVE_STATE every frame; DB is polled at most once
+            # per second to avoid ~60 req/s against Supabase per match.
+            if _is_cancelled():
                 store.set_status(mid, "error", "cancelled by user")
                 _obs_bump("matches_cancelled")
                 _live_set(mid, cancelled=True)
@@ -218,8 +229,16 @@ def run_simulation(mid):
 
         replay = rec.build()
         prov = match.build_provenance()
-        store.finish_match(mid, side, res["method"], res["turns"],
-                           replay, commentary=commentary, provenance=prov)
+        if _is_cancelled():
+            _obs_bump("matches_cancelled")
+            _live_set(mid, cancelled=True)
+            return
+        finished = store.finish_match(mid, side, res["method"], res["turns"],
+                                      replay, commentary=commentary, provenance=prov)
+        if finished is False:
+            _obs_bump("matches_cancelled")
+            _live_set(mid, cancelled=True)
+            return
         _obs_bump("matches_done")
         _obs_latency([prov.get("latency_ms_a"), prov.get("latency_ms_b")])
         if prov.get("fallback_used"):
@@ -297,7 +316,7 @@ def _run_one_tournament_match(t, round_n, slot, model_a, model_b):
     weapon = t.get("weapon") or "sword"
     t_mode = t.get("mode", "macro")
     t_arena = t.get("arena", "normal")
-    mid = store.create_match(model_a, model_b, sharp, blind=True,
+    mid = store.create_match(model_a, model_b, sharp, blind=False,
                              weapon=weapon, mode=t_mode, arena=t_arena)
     # Same arena / mode for the whole tournament — MATCH_MODES is the
     # in-memory routing dict for the sim worker; the persistent match

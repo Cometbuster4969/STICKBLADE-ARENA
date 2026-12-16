@@ -128,19 +128,48 @@ def blindfolded(state):
 
 
 def normalized_coords(state):
-    """All coordinates rescaled to [0, 1]. Same information, different
-    units — tests whether models read absolute pixel magnitudes or only
-    relative structure."""
+    """All spatial coordinates, distances, and velocities rescaled by arena
+    dimensions (x/lengths by ARENA_W, y by ARENA_H). Same information,
+    different units — tests whether models read absolute pixel magnitudes
+    or only relative structure."""
     s = copy.deepcopy(state)
+    def _num(v, scale):
+        return round(v / scale, 4) if isinstance(v, (int, float)) and not isinstance(v, bool) else v
     for side in ("me", "enemy"):
         grp = s.get(side)
         if isinstance(grp, dict):
             for key in ("torso", "head", "weapon_tip", "off_hand"):
                 if key in grp:
                     grp[key] = _norm_xy(grp[key])
+            if isinstance(grp.get("velocity"), (list, tuple)) and len(grp["velocity"]) >= 2:
+                grp["velocity"] = [_num(grp["velocity"][0], ARENA_W),
+                                   _num(grp["velocity"][1], ARENA_H)]
+    for key in ("distance", "enemy_sword_tip_distance_to_me"):
+        if key in s:
+            s[key] = _num(s[key], ARENA_W)
+    rel = s.get("relative")
+    if isinstance(rel, dict):
+        for key in ("dx", "head_dx", "head_to_head_distance"):
+            if key in rel:
+                rel[key] = _num(rel[key], ARENA_W)
+        for key in ("dy", "head_dy"):
+            if key in rel:
+                rel[key] = _num(rel[key], ARENA_H)
     rh = s.get("ranged_hint")
-    if isinstance(rh, dict) and "aim_at_enemy_head" in rh:
-        rh["aim_at_enemy_head"] = _norm_xy(rh["aim_at_enemy_head"])
+    if isinstance(rh, dict):
+        if "aim_at_enemy_head" in rh:
+            rh["aim_at_enemy_head"] = _norm_xy(rh["aim_at_enemy_head"])
+        for key in ("space_ahead_px", "space_behind_px", "closing_speed_px_s"):
+            if key in rh:
+                rh[key] = _num(rh[key], ARENA_W)
+        if "vertical_drop_to_compensate" in rh:
+            rh["vertical_drop_to_compensate"] = _num(rh["vertical_drop_to_compensate"], ARENA_H)
+        per_shot = rh.get("per_shot")
+        if isinstance(per_shot, dict):
+            for spec in per_shot.values():
+                if isinstance(spec, dict) and "vertical_drop_to_compensate" in spec:
+                    spec["vertical_drop_to_compensate"] = _num(
+                        spec["vertical_drop_to_compensate"], ARENA_H)
     return s
 
 

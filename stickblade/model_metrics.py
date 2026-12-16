@@ -150,10 +150,10 @@ def aggregate_metrics(rows, votes=None):
                 "avg_distance": round(m["distance_sum"] / m["distance_samples"], 1)
                 if m["distance_samples"]
                 else None,
-                "latency_ms_mean": round(m["latency_sum"] / m["latency_samples"], 1)
+                "latency_ms_mean": round(m["latency_sum"] / m["latency_samples"], 1)  # mean of per-match means
                 if m["latency_samples"]
                 else None,
-                "latency_ms_max": round(m["latency_max"], 1)
+                "latency_ms_max": round(m["latency_max"], 1)  # max per-match mean latency
                 if m["latency_samples"]
                 else None,
             }
