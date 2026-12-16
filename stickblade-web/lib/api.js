@@ -175,8 +175,11 @@ export const postVote = (id, choice, extra = {}) =>
  * Cancel a queued/running match (action-plan §13). The backend stops at
  * the next turn boundary — it cannot abort an API call already in flight.
  */
-export const cancelMatch = (id) =>
-  api(`/match/${id}/cancel`, { method: "POST" });
+export const cancelMatch = (id, cancelToken = null) =>
+  api(`/match/${id}/cancel`, {
+    method: "POST",
+    headers: cancelToken ? { "X-Cancel-Token": cancelToken } : undefined,
+  });
 
 // ---------- Benchmark specification + integrity (§1, §8) ----------
 export const getBenchmarkSpec = () => api("/benchmark/spec");

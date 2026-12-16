@@ -6,6 +6,7 @@ changed actions, invented HP or unrecorded wall-clock-dependent physics.
 """
 
 from copy import deepcopy
+import os
 import benchmark as B
 import config as C
 
@@ -48,7 +49,7 @@ def reconstruct(replay):
         "mock:berserker",
         meta["sharp"],
         fx,
-        log_path="/dev/null",
+        log_path=os.devnull,
         seed=meta["provenance"]["seed"],
         match_length=meta.get("match_length", "full"),
         max_turns=meta.get("max_turns"),

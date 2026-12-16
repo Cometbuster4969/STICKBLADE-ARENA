@@ -38,7 +38,7 @@ const PHASES = [
 // exactly the untrustworthy progress indicator the review complained about.
 const PHASE_ALIAS = { BANNER: "SIM", OVER: "DONE" };
 
-export default function WaitPanel({ matchId, modelA, modelB, onReady,
+export default function WaitPanel({ matchId, cancelToken, modelA, modelB, onReady,
                                     onCancel, onRetry }) {
   const [live, setLive] = useState(null);
   const [status, setStatus] = useState("queued");
@@ -220,7 +220,7 @@ export default function WaitPanel({ matchId, modelA, modelB, onReady,
                 if (!matchId) return;
                 setCancelling(true);
                 try {
-                  await cancelMatch(matchId);
+                  await cancelMatch(matchId, cancelToken);
                   onCancel?.();
                 } catch {
                   setCancelling(false);

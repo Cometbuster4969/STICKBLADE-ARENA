@@ -72,13 +72,22 @@ def adapter():
             for r in selected:
                 r.update(body)
             return httpx.Response(200, json=selected)
-        # Respect projections so mocks cannot conceal missing selected columns.
+        # Respect Prefer: count=exact and projections so mocks cannot conceal
+        # missing Content-Range headers or missing selected columns.
+        resp_headers = {}
+        if req.headers.get("prefer") == "count=exact":
+            total = len(selected)
+            resp_headers["Content-Range"] = f"0-0/{total}" if total else "*/0"
         cols = params.get("select")
         selected = [
             {k: r.get(k) for k in cols.split(",")} if cols else dict(r)
             for r in selected
         ]
-        return httpx.Response(200, json=selected[int(params.get("offset", "0")): int(params.get("offset", "0")) + int(params.get("limit", "50000"))])
+        return httpx.Response(
+            200,
+            headers=resp_headers,
+            json=selected[int(params.get("offset", "0")): int(params.get("offset", "0")) + int(params.get("limit", "50000"))],
+        )
 
     st.http = httpx.Client(transport=httpx.MockTransport(transport))
     yield st, state, seen
@@ -152,9 +161,18 @@ def test_match_lifecycle_keeps_all_provenance_and_vote_fields(adapter):
     assert len(st.preference_pairs(tier="expert")) == 1
     assert st.preference_pairs(tier="casual") == []
     assert len(st.preference_pairs(spec_fingerprint="other-version")) == 0
-    assert st.cancel_match(mid) and st.is_cancelled(mid)
+    # Finished matches are immutable and cannot be cancelled.
+    assert st.cancel_match(mid) is False
+    assert st.get_match(mid)["status"] == "done"
+    # Queued/running matches can be cancelled, and finish_match will not
+    # overwrite a cancelled match back to 'done'.
+    mid_q = st.create_match("a/model", "b/model", ["tip"], seed=8)
+    assert st.cancel_match(mid_q) is True and st.is_cancelled(mid_q) is True
+    assert st.finish_match(mid_q, "a", "kill", 2, replay) is False
+    assert st.get_match(mid_q)["status"] == "error"
     st.cleanup_stale_matches()
-    assert st.get_match(mid)["status"] == "error"
+    assert st.get_match(mid)["status"] == "done"
+    assert st.get_match(mid_q)["status"] == "error"
     # The final done write comes AFTER complete provenance, not before.
     patches = [json.loads(r.content) for r in seen if r.method == "PATCH"]
     assert next(i for i, p in enumerate(patches) if "model_used_a" in p) < next(

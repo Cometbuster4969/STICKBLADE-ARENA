@@ -151,7 +151,7 @@ export default function ByokPanel() {
       <p style={{ fontSize: 11, color: "var(--dim)", margin: "0 0 10px",
                   fontStyle: "italic" }}>
         Stored in <b>your browser's localStorage only</b>. Sent to our backend
-        as a header on <code>POST /api/match</code> — never logged, never saved
+        in the request JSON body (<code>api_key</code>) on <code>POST /api/match</code> — never logged, never saved
         to the database, never echoed back.
       </p>
       <input
