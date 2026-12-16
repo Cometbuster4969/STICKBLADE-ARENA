@@ -60,6 +60,11 @@ def adapter():
                 and not r.get("voted")
             ):
                 return False
+            if (
+                params.get("or") == "(cancelled.eq.false,cancelled.is.null)"
+                and r.get("cancelled") is True
+            ):
+                return False
             return True
 
         selected = [r for r in rows if matches(r)]

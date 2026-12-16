@@ -149,8 +149,11 @@ class SupabaseStorage:
         return bool(rows)
 
     def is_cancelled(self, mid):
-        m = self.get_match(mid)
-        return bool(m and m.get("cancelled"))
+        rows = self._rest(
+            "GET", "matches",
+            params={"id": f"eq.{mid}", "select": "cancelled", "limit": "1"},
+        )
+        return bool(rows and rows[0].get("cancelled"))
 
     def set_provenance(self, mid, prov: dict):
         """Persist outcome-side provenance (model/provider actually used,
@@ -237,7 +240,10 @@ class SupabaseStorage:
             self.set_provenance(mid, provenance)
         rows = self._rest(
             "PATCH", "matches",
-            params={"id": f"eq.{mid}", "cancelled": "eq.false"},
+            params={
+                "id": f"eq.{mid}",
+                "or": "(cancelled.eq.false,cancelled.is.null)",
+            },
             body=body,
             prefer="return=representation",
         )
