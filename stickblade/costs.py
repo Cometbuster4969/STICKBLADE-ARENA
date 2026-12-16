@@ -138,8 +138,10 @@ def rollup(rows, days=30, now=None):
             continue
         if created and created < since:
             continue
-        pt = _int(r.get("prompt_tokens_a")) + _int(r.get("prompt_tokens_b"))
-        ct = _int(r.get("completion_tokens_a")) + _int(r.get("completion_tokens_b"))
+        pt_a, pt_b = _int(r.get("prompt_tokens_a")), _int(r.get("prompt_tokens_b"))
+        ct_a, ct_b = _int(r.get("completion_tokens_a")), _int(r.get("completion_tokens_b"))
+        pt = pt_a + pt_b
+        ct = ct_a + ct_b
         api = _int(r.get("api_calls_a")) + _int(r.get("api_calls_b"))
         matches += 1
         row_incomplete = any(r.get("usage_complete_"+side) is False or r.get("usage_complete_"+side) == 0 for side in ("a","b"))
@@ -160,18 +162,26 @@ def rollup(rows, days=30, now=None):
         reported += 1
         total_prompt += pt
         total_completion += ct
-        cost = usd(pt, ct, r.get("model_used_a"), r.get("model_used_b"), table)
-        total_usd += cost
-        for key in (r.get("model_used_a"), r.get("model_used_b")):
-            if not key:
+        # Attribute billed tokens and USD per fighter side so asymmetric
+        # usage isn't averaged 50/50 or rounded down with `// 2`.
+        pa, ca = price_for(r.get("model_used_a"), table)
+        pb, cb = price_for(r.get("model_used_b"), table)
+        cost_a = (pt_a * pa + ct_a * ca) / 1_000_000
+        cost_b = (pt_b * pb + ct_b * cb) / 1_000_000
+        total_usd += cost_a + cost_b
+        for side_key, s_pt, s_ct, s_cost in (
+            (r.get("model_used_a"), pt_a, ct_a, cost_a),
+            (r.get("model_used_b"), pt_b, ct_b, cost_b),
+        ):
+            if not side_key:
                 continue
-            m = by_model.setdefault(key, {"matches": 0, "usd": 0.0,
-                                          "prompt_tokens": 0,
-                                          "completion_tokens": 0})
+            m = by_model.setdefault(side_key, {"matches": 0, "usd": 0.0,
+                                               "prompt_tokens": 0,
+                                               "completion_tokens": 0})
             m["matches"] += 1
-            m["usd"] += cost / 2
-            m["prompt_tokens"] += pt // 2
-            m["completion_tokens"] += ct // 2
+            m["usd"] += s_cost
+            m["prompt_tokens"] += s_pt
+            m["completion_tokens"] += s_ct
     per_match = (total_usd / reported) if reported else None
     return {
         "window_days": days,

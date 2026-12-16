@@ -72,17 +72,17 @@ EVENTS = [
     {
         "id": "weapon-cup-flail",
         "name": "Flail Cup",
-        "blurb": "Flail only. Note: flail is measured asymmetric "
-                 "(side-A win rate 0.19, CI [0.08, 0.38]) — treat results "
-                 "as configuration-dependent.",
+        "blurb": "Flail only. Historical bot-sweep asymmetry verdicts were "
+                 "withdrawn in research/balance_report.json pending proper "
+                 "controls; treat standings as uncalibrated.",
         "cadence": ("monthly", 15),
         "length_days": 7,
         "anchor": "2026-09-15",
         "filter": {"weapon": "flail"},
         "min_matches": 5,
-        "caveat": "Flail matches are asymmetric by configuration; see "
-                  "research/balance_report.md before reading anything into "
-                  "these standings.",
+        "caveat": "Historical weapon-balance status is withdrawn "
+                  "(research/balance_report.json); do not treat flail "
+                  "standings as balance-validated.",
     },
     {
         "id": "blindfolded-challenge",
@@ -260,7 +260,7 @@ def calendar(store, today=None, past=3, future=4, bootstraps=100,
     Only the most recent `past` and next `future` occurrences per event are
     materialised, so the payload stays small even years into the project.
     """
-    today = today or _dt.date.today()
+    today = today or _dt.datetime.now(_dt.timezone.utc).date()
     # Look back/forward far enough to capture `past`/`future` occurrences of
     # the slowest cadence (monthly), then trim.
     start = _dt.date(today.year, today.month, 1) - _dt.timedelta(days=31 * past + 5)

@@ -6,6 +6,7 @@ import TurnTranscript from "@/components/TurnTranscript";
 import { PredictPanel, RevealPanel } from "@/components/JudgePanels";
 import VotePanel from "@/components/VotePanel";
 import { getMatch, getReplay, postVote } from "@/lib/api";
+import { readPredictStreak, writePredictStreak } from "@/lib/prefs";
 import SiteNav, { SiteFooter } from "@/components/SiteNav";
 
 /* Replay + judge stage (review items 11-15, 22).
@@ -25,18 +26,9 @@ import SiteNav, { SiteFooter } from "@/components/SiteNav";
    + engine result. There was no prediction, no disagreement callout, no Elo
    delta, and no integrity disclosure. */
 
-const STREAK_KEY = "sb.predictStreak.v1";
 const EMPTY_STREAK = { cur: 0, best: 0, total: 0, wins: 0 };
-
-function loadStreak() {
-  if (typeof window === "undefined") return EMPTY_STREAK;
-  try {
-    return { ...EMPTY_STREAK, ...JSON.parse(localStorage.getItem(STREAK_KEY) || "{}") };
-  } catch { return EMPTY_STREAK; }
-}
-function saveStreak(s) {
-  try { localStorage.setItem(STREAK_KEY, JSON.stringify(s)); } catch { /* private mode */ }
-}
+const loadStreak = readPredictStreak;
+const saveStreak = writePredictStreak;
 
 function ReplayInner() {
   const params = useSearchParams();

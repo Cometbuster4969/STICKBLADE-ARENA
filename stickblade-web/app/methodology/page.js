@@ -89,10 +89,10 @@ export default function MethodologyPage() {
 
       <Section title="Versioning protocol">
         <KV rows={[
-          ["BENCHMARK_VERSION", "1.0 — the ruleset. Bumping invalidates comparability."],
+          ["BENCHMARK_VERSION", "1.2 — the ruleset. Bumping invalidates comparability."],
           ["PHYSICS_VERSION", "1.0 — timestep, gravity, damping, damage model. Any change bumps it."],
           ["PROMPT_VERSION", <>2 — state schema + system prompt. v1 → v2 on 2026-09-08 was additive (bow mobility hints), a soft cutover: v1 ratings stay readable, v1 and v2 bow cells are not averaged. Ledger in <Src path="AGENTS.md" /> §10.5.</>],
-          ["Spec fingerprint", <>SHA-256 over the outcome-affecting parts of the spec, including the prompt version: <Code>09de66effd02</Code> under prompt v2, <Code>029281ed627a</Code> under prompt v1. CI asserts the fingerprint per prompt version.</>],
+          ["Spec fingerprint", <>SHA-256 over the outcome-affecting parts of the spec, including engine and prompt version: <Code>b0efa5eaafab</Code> under spec v1.2 (prompt v2, pymunk 7.3.1). Historical legacy fingerprints were <Code>09de66effd02</Code> (spec 1.0/prompt v2, pymunk 7.3.0) and <Code>029281ed627a</Code> (prompt v1). CI asserts the pinned fingerprint.</>],
         ]} />
         <Pre>{`python3 stickblade/benchmark.py --fingerprint   # prints the current fingerprint
 curl -s $API/api/benchmark/spec | jq .          # the full frozen ruleset`}</Pre>

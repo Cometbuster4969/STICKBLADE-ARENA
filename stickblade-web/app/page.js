@@ -21,6 +21,7 @@ import IntegrityBadge from "@/components/IntegrityBadge";
 import FAQ from "@/components/FAQ";
 import { readByokKey, readByokEnabled } from "@/lib/byok";
 import { normalizeModel } from "@/lib/models";
+import { readPredictStreak, writePredictStreak } from "@/lib/prefs";
 import { getModels, createMatch, getMatch, getReplay, postVote,
          getLeaderboard, getLeaderboardObjective, startKeepalive,
          getIntegrity, getDataQuality } from "@/lib/api";
@@ -54,34 +55,13 @@ const ZONE_TITLE = {
   arrow_shaft: "Arrow shaft sharp", bow_limb: "Bow limb sharp",
 };
 
-// ----- predict-streak + accuracy (localStorage) -----------------------------
-const STREAK_KEY = "sba.predictStreak";
-const STREAK_BEST_KEY = "sba.predictBest";
-const PREDICT_WINS_KEY = "sba.predictWins";
-const PREDICT_TOTAL_KEY = "sba.predictTotal";
-
-function readStreak() {
-  if (typeof window === "undefined") return { cur: 0, best: 0, wins: 0, total: 0 };
-  try {
-    return {
-      cur:   parseInt(localStorage.getItem(STREAK_KEY) || "0", 10),
-      best:  parseInt(localStorage.getItem(STREAK_BEST_KEY) || "0", 10),
-      wins:  parseInt(localStorage.getItem(PREDICT_WINS_KEY) || "0", 10),
-      total: parseInt(localStorage.getItem(PREDICT_TOTAL_KEY) || "0", 10),
-    };
-  } catch {
-    return { cur: 0, best: 0, wins: 0, total: 0 };
-  }
-}
+// ----- predict-streak + accuracy (localStorage, shared with /replay) --------
+const readStreak = readPredictStreak;
 function writeStreak(cur, best, wins, total) {
-  if (typeof window === "undefined") return;
-  try {
-    localStorage.setItem(STREAK_KEY, String(cur));
-    localStorage.setItem(STREAK_BEST_KEY, String(best));
-    if (wins != null) localStorage.setItem(PREDICT_WINS_KEY, String(wins));
-    if (total != null) localStorage.setItem(PREDICT_TOTAL_KEY, String(total));
-  } catch {}
+  return writePredictStreak({ cur, best, wins, total });
 }
+
+const MATCH_LENGTH_TURNS = { sprint: 4, standard: 12, full: 24 };
 
 const WORKFLOW = [
   ["configure", "Configure", "pick two models"],
@@ -105,6 +85,7 @@ export default function Home() {
   const [allowSelfPlay, setAllowSelfPlay] = useState(false);
 
   const [matchId, setMatchId] = useState(null);
+  const [cancelToken, setCancelToken] = useState(null);
   const [status, setStatus] = useState("idle");     // idle|submitting|running|ready
   const [error, setError] = useState(null);
   const [replay, setReplay] = useState(null);
@@ -199,8 +180,9 @@ export default function Home() {
   const worstCaseMin = useMemo(() => {
     const perTurn = (meta1?.est_turn_s || 0) + (meta2?.est_turn_s || 0) + 3;
     if (!perTurn || perTurn <= 3) return null;
-    return Math.max(1, Math.ceil((perTurn * 12) / 60));
-  }, [meta1, meta2]);
+    const turns = MATCH_LENGTH_TURNS[matchLength] || 12;
+    return Math.max(1, Math.ceil((perTurn * turns) / 60));
+  }, [meta1, meta2, matchLength]);
 
   const stage = voteResult ? "inspect"
     : replay ? "judge"
@@ -209,6 +191,7 @@ export default function Home() {
 
   const resetMatchState = () => {
     setMatchId(null);
+    setCancelToken(null);
     setStatus("idle");
     setReplay(null);
     setVoteChoice(null);
@@ -243,12 +226,13 @@ export default function Home() {
         seed: seed === "" ? null : Number(seed),
       });
       setMatchId(res.match_id);
+      setCancelToken(res.cancel_token || null);
       setStatus("running");
     } catch (e) {
       setError(e.message);
       setStatus("idle");
     }
-  }, [modelA, modelB, sharp, mode, weapon, arena, blindfolded]);
+  }, [modelA, modelB, sharp, mode, weapon, arena, blindfolded, matchLength, fallbackPolicy, seed]);
 
   // WaitPanel owns the polling; it calls back when the replay is ready.
   const handleReady = useCallback(async (id, err) => {
@@ -277,8 +261,8 @@ export default function Home() {
     // The point of the button is "get me a fight now", so latency beats
     // capability here — and it's honest about what it picked.
     const pool = models
-      .filter((m) => !m.no_api && m.cooldown_s === 0)
-      .sort((a, b) => a.est_turn_s - b.est_turn_s);
+      .filter((m) => !m.no_api && (m.cooldown_s ?? 0) === 0)
+      .sort((a, b) => (a.est_turn_s ?? Infinity) - (b.est_turn_s ?? Infinity));
     if (pool.length >= 2) {
       setM1(pool[0].id);
       setM2(pool[1].id);
@@ -324,6 +308,9 @@ export default function Home() {
       getLeaderboardObjective(sh, wp, md, ar, bf === "true")
         .then((rows) => setObjective(Object.fromEntries(
           (rows || []).map((r) => [r.model, r]))))
+        .catch(() => {});
+      getDataQuality(sh, wp, md, ar, bf === "true")
+        .then((d) => setQuality(d?.summary || null))
         .catch(() => {});
     } catch (e) {
       setVoteChoice(null);
@@ -590,6 +577,7 @@ export default function Home() {
       {isBusy && matchId && (
         <WaitPanel
           matchId={matchId}
+          cancelToken={cancelToken}
           modelA={modelA}
           modelB={modelB}
           onReady={handleReady}

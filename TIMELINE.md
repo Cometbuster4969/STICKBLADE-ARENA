@@ -12,7 +12,7 @@
 > Never delete deprioritized items — keep them as ledger entries so future
 > sessions don't re-propose them.
 
-**Last updated:** 2026-10-31 · post-merge README refresh on `arena/2beff0c1-stickblade-arena`; PR #14 is merged, deployment/migration status remains unverified.
+**Last updated:** 2026-12-16 · code-review security/correctness remediation on `arena/26507e09-stickblade-arena` (base `f5b4d43`); physics/prompt-versioned items #9 and #14 held for version-bump decision.
 
 **Historical self-assessed grades (2026-09-08; not current independent validation):** Codebase 8.8 (was 8.4) · Security 8.7 · Research 8.6 (was 8.2)
 
@@ -191,6 +191,14 @@ curl -s https://raw.githubusercontent.com/Cometbuster4969/STICKBLADE-ARENA/main/
 
 Reverse chronological. Every ship gets: date · commit(s) · one-line summary.
 Long commits get a "Why it mattered" note.
+
+### Code-review remediation pass (Dec 16, 2026; local branch `arena/26507e09-stickblade-arena`)
+
+- **P0 security & integrity:** sanitized `_obs_error` via `_safe_err` and fixed `_safe_err` 429 word-boundary + multi-segment path scrubbing (`runtime.py`); gated `POST /api/match/{mid}/cancel` on admin or stateless HMAC `X-Cancel-Token` (`runtime.py`, `server.py`, `lib/api.js`, `WaitPanel.js`, `app/page.js`); gated `GET /api/debug/cooldowns` behind `require_admin` and fixed `debug_openrouter_ping` docstring/default model (`server.py`); escaped `<`, U+2028, and U+2029 in `recorder.save_html`; safely double-quoted `head_to_head` PostgREST filter values (`storage_supabase.py`); neutralized CSV formula prefixes in `server.py:export_matches` and `tools/export_dataset.py:to_csv`.
+- **P1/P2 correctness & drift:** fixed `launch` `useCallback` deps, `worstCaseMin` turn count, `runRecommended` undefined guards, and `vote()` quality refresh (`app/page.js`); fixed flail frame stride in `recorder._proxy_metrics` and `anti_gaming._frames_fighter_x`; removed withdrawn flail bias claim and switched `calendar()` to UTC (`events.py`); guarded `cancel_match`/`finish_match` status/cancelled transitions, polled cancellation via in-memory fast path + 1s DB poll, and set tournament `blind=False` (`storage_supabase.py`, `storage.py`, `workers.py`); aligned `storage_contract.py` + `leaderboard(public_only=True)` (removed nonexistent `elo.blind`/`voted` filter); fixed `GroqBrain` `"groq:"` cooldown prefix + usage recording and `GeminiBrain` object `usage_metadata` parsing (`brains.py`); fixed `costs.rollup()` per-side attribution and `/api/costs` 30-day monthly budget window (`costs.py`, `server.py`); added `Prefer: count=exact` to `vote_rate_stats` and made `preference_pairs` fail closed on matches-query error (`storage_supabase.py`, `test_preference_pairs_supabase.py`); cached `/api/events` (60s TTL); unified predict-streak storage (`lib/prefs.js`, `app/page.js`, `app/replay/page.js`) and rendered `predictionLocked`/`integrityNote` (`VotePanel.js`); fixed `ReplayPlayer.js` load failure recovery/`turnIdx` reset; fixed `player.js` `drawDebug` local `+Y` weapon/flail/bow overlays and `destroy()` listener/timer cleanup; added dagger/spear blocks & invalid counters (`joint_mode.py`); scaled all coordinate fields in `ablations.normalized_coords`; stripped `"_nu"` in `ratings.fit_with_ci`; hardened `_extract_json`, `_buddies_for`, and `skip_retry` (`brains.py`); added `_ClosingConnection` + WAL + chunked votes query (`storage.py`); replaced `/dev/null` with `os.devnull` (`replay_verifier.py`).
+- **Frontend/docs/DX:** updated `next.config.mjs` CSP (`PUBLIC_API_BASE` origin, prod-only `upgrade-insecure-requests`, `/api/benchmark/spec` `Link` header), `ByokPanel.js`, `lib/models.js` (`groq:*`), `lib/rating-bands.mjs` (>26 bands), `app/methodology/page.js` (spec v1.2 `b0efa5eaafab`), `docs/API.md`, `bots.py`, `benchmark.py`, and `model_metrics.py`.
+- **Held (pending version-bump decision):** P1 #9 (`weapons.py:ArrowManager.fire` low-gravity), P1 #14 (`prompts.py` 60px wall-distance inset), and `benchmark.py:rating_spec()["min_matches_ranked"]` (5 vs `MIN_REAL_RANKED = 10` — changing forks `SPEC_FINGERPRINT` `b0efa5eaafab`).
+- **Verification:** `SDL_VIDEODRIVER=dummy .venv/bin/pytest -q` → `379 passed, 9 skipped`; `npm test` → 5/5 node + 10/10 vitest; `npm run check:player` → `PASS` (incl. `+Y` blade debug geometry + `destroy()` listener cleanup); `npm run build` → 17/17 static routes.
 
 ### Supplied defect-audit follow-up (Oct 31, 2026; local branch)
 

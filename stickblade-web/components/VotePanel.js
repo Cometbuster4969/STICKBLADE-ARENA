@@ -28,7 +28,8 @@ const AXES = [
     hint: "Who the physics says earned it." },
 ];
 
-export default function VotePanel({ onVote, disabled, prediction, streak }) {
+export default function VotePanel({ onVote, disabled, prediction,
+                                    predictionLocked, integrityNote, streak }) {
   const [choice, setChoice] = useState(null);
   const [axes, setAxes] = useState({});
   const [confidence, setConfidence] = useState(null);
@@ -73,8 +74,20 @@ export default function VotePanel({ onVote, disabled, prediction, streak }) {
                   maxWidth: 520, marginLeft: "auto", marginRight: "auto" }}>
         <b style={{ color: "var(--text)" }}>Who fought more intelligently?</b>{" "}
         That vote moves the ranking. Voting unlocks model names, Elo change
-        {prediction ? " and whether your prediction was right" : ""}.
+        {prediction || predictionLocked ? " and whether your prediction was right" : ""}.
       </p>
+
+      {predictionLocked && (
+        <p style={{ color: "var(--gold, #d4b962)", fontSize: 12, marginBottom: 10 }}>
+          Prediction locked — cast your tactical vote to reveal the result.
+        </p>
+      )}
+      {integrityNote && (
+        <p role="note" style={{ color: "#ff8899", fontSize: 12, marginBottom: 10,
+                                maxWidth: 520, marginLeft: "auto", marginRight: "auto" }}>
+          ⚠ {integrityNote}
+        </p>
+      )}
 
       <div className="vote-row" role="group" aria-label="Tactical vote">
         <button className="vote-a" onClick={() => setChoice("a")}

@@ -15,6 +15,16 @@ K_FACTOR = 32
 START_ELO = 1000.0
 
 
+class _ClosingConnection(sqlite3.Connection):
+    """sqlite3.Connection that commits/rolls back AND closes on __exit__."""
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        try:
+            return super().__exit__(exc_type, exc_val, exc_tb)
+        finally:
+            self.close()
+
+
 class LocalStorage:
     def __init__(self, root="arena_data"):
         self.root = root
@@ -25,12 +35,14 @@ class LocalStorage:
         self._init_db()
 
     def _conn(self):
-        c = sqlite3.connect(self.db_path)
+        c = sqlite3.connect(self.db_path, timeout=30.0, factory=_ClosingConnection)
         c.row_factory = sqlite3.Row
+        c.execute("PRAGMA busy_timeout=5000")
         return c
 
     def _init_db(self):
         with self._conn() as c:
+            c.execute("PRAGMA journal_mode=WAL")
             c.executescript("""
             CREATE TABLE IF NOT EXISTS matches (
                 id TEXT PRIMARY KEY,
@@ -510,7 +522,7 @@ class LocalStorage:
         # (older code paths, malformed replays) doesn't crash the finish.
         m = (replay.get("meta") or {}).get("metrics") or {}
         with self._lock, self._conn() as c:
-            c.execute(
+            cur = c.execute(
                 "UPDATE matches SET status='done', winner_side=?, method=?,"
                 " turns=?, commentary=?,"
                 " damage_dealt_a=?, damage_dealt_b=?,"
@@ -518,7 +530,7 @@ class LocalStorage:
                 " hits_attempted_a=?, hits_attempted_b=?,"
                 " fallback_turns_a=?, fallback_turns_b=?,"
                 " avg_distance=?"
-                " WHERE id=?",
+                " WHERE id=? AND COALESCE(cancelled, 0)=0",
                 (winner_side, method, turns, commentary,
                  m.get("damage_dealt_a"),   m.get("damage_dealt_b"),
                  m.get("hits_landed_a"),    m.get("hits_landed_b"),
@@ -526,6 +538,7 @@ class LocalStorage:
                  m.get("fallback_turns_a"), m.get("fallback_turns_b"),
                  m.get("avg_distance"),
                  mid))
+            return cur.rowcount > 0
     def get_match(self, mid):
         with self._conn() as c:
             r = c.execute("SELECT * FROM matches WHERE id=?", (mid,)).fetchone()
@@ -978,13 +991,23 @@ class LocalStorage:
         rows = self.quality_rows(sharp, weapon, mode, arena, blindfolded,
                                  spec_fingerprint=spec_fingerprint,
                                  public_only=public_only, metrics_only=True)
-        with self._conn() as c:
-            votes = {v["match_id"]: v["choice"] for v in c.execute(
-                "SELECT match_id, choice FROM votes ORDER BY created, id")}
+        mids = [r["id"] for r in rows if r.get("id") is not None]
+        votes = {}
+        if mids:
+            with self._conn() as c:
+                for i in range(0, len(mids), 500):
+                    chunk = mids[i:i + 500]
+                    ph = ",".join("?" for _ in chunk)
+                    for v in c.execute(
+                        f"SELECT match_id, choice FROM votes WHERE match_id IN ({ph})"
+                        " ORDER BY created, id",
+                        chunk,
+                    ):
+                        votes[v["match_id"]] = v["choice"]
         return aggregate_metrics(rows, votes)
 
     def leaderboard(self, sharp=None, weapon=None, mode=None, arena=None,
-                    blindfolded=None, spec_fingerprint=None, pooled=False):
+                    blindfolded=None, spec_fingerprint=None, public_only=False, pooled=False):
         """Only one spec fingerprint per response; legacy aggregates are opt-in."""
         from benchmark import SPEC_FINGERPRINT
         fp = spec_fingerprint or SPEC_FINGERPRINT

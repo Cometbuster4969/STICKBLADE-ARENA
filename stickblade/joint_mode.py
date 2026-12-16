@@ -134,6 +134,21 @@ _WEAPON_BLOCKS = {
         "  hard the next. A thrust = extend elbow while flexing shoulder, lunging forward.\n"
         "  A fast SHARP hit to the enemy head is an INSTANT KILL."
     ),
+    "dagger": (
+        "WEAPON: DAGGER (fast, short-range blade). Only these zones are SHARP and damaging: {sharp}.\n"
+        "  Zone geometry: tip = far end of the short blade; edge = side facing the enemy;\n"
+        "  back_edge = side facing away; pommel = bottom of the handle.\n"
+        "  shoulder/elbow/grip control your DAGGER ARM (grip tilts the blade in your hand).\n"
+        "  Close distance aggressively (<90) and chain quick flex/extend slashes or thrusts.\n"
+        "  A fast SHARP hit to the enemy head is an INSTANT KILL."
+    ),
+    "spear": (
+        "WEAPON: SPEAR (long polearm — keep reach advantage). Only these zones are SHARP and damaging: {sharp}.\n"
+        "  Zone geometry: tip = spearhead at the far end; shaft = long pole; butt = rear end.\n"
+        "  shoulder/elbow/grip control your SPEAR ARM. Stay in mid-long reach (120-230) and\n"
+        "  thrust straight (extend elbow while flexing shoulder) rather than letting the enemy clinch.\n"
+        "  A fast SHARP hit to the enemy head is an INSTANT KILL."
+    ),
     "flail": (
         "WEAPON: FLAIL (chain weapon — momentum builds over multiple turns).\n"
         "  Sharp zones: {sharp}. ball=the head at any speed; spikes=the head at HIGH\n"
@@ -198,20 +213,30 @@ def sanitize_joint_reply(d):
     """Validate an LLM joint-mode reply into {thought, joints, footwork, fire}."""
     joints_in = d.get("joints", {}) if isinstance(d.get("joints"), dict) else {}
     joints = {}
+    invalid_joints = []
     for j in JOINTS:
-        s = str(joints_in.get(j, "hold")).lower()
-        joints[j] = s if s in JOINT_STATES else "hold"
-    fw = d.get("footwork", "hold")
-    if fw not in FOOTWORK:
-        fw = "hold"
+        raw_s = joints_in.get(j, "hold")
+        s = str(raw_s).lower()
+        if s in JOINT_STATES:
+            joints[j] = s
+        else:
+            joints[j] = "hold"
+            invalid_joints.append(f"{j}:{str(raw_s)[:20]}")
+    raw_fw = d.get("footwork", "hold")
+    fw = raw_fw if raw_fw in FOOTWORK else "hold"
     # `fire` is a coarse bool — accept truthy strings ("true"/"yes"/"1") too.
     raw_fire = d.get("fire", False)
     if isinstance(raw_fire, str):
         fire = raw_fire.strip().lower() in ("true", "yes", "1", "on", "fire")
     else:
         fire = bool(raw_fire)
-    return {"thought": str(d.get("thought", ""))[:160],
-            "joints": joints, "footwork": fw, "fire": fire}
+    out = {"thought": str(d.get("thought", ""))[:160],
+           "joints": joints, "footwork": fw, "fire": fire}
+    if invalid_joints:
+        out["_invalid_action"] = ",".join(invalid_joints)[:40]
+    if fw != raw_fw:
+        out["_invalid_footwork"] = str(raw_fw)[:40]
+    return out
 
 
 # ------------------------------------------------------------------ mock
@@ -280,7 +305,6 @@ class MockJointBrain:
         draw = {"neck": "hold", "shoulder": "flex", "elbow": "hold",
                 "grip": "hold", "off_shoulder": "flex", "off_elbow": "flex",
                 "hip_f": "hold", "knee_f": "hold", "hip_b": "hold", "knee_b": "hold"}
-        retreat = dict(draw)
         if d < 90:
             # Too close — bash with the stave instead of shooting.
             bash = {"neck": "hold", "shoulder": "flex", "elbow": "extend",
