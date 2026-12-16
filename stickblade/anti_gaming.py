@@ -51,14 +51,16 @@ THRESHOLDS = {
 }
 
 
-def _frames_fighter_x(frames, fighter_idx):
+def _frames_fighter_x(frames, fighter_idx, weapon=None):
     """Torso x for fighter 0/1 across frames (replay row layout).
 
     Row layout: [hp1, hp2, turn, over] then, per fighter, 11 bodies ×
-    (x, y, angle) — torso is the first body of each fighter. Extra flail
-    bodies are appended AFTER both fighters, so the offsets hold.
+    (x, y, angle) — torso is the first body of each fighter. For flail
+    matches, recorder.py appends 4 extra bodies (flail_link0..2,
+    flail_ball) right after EACH fighter's 11 bodies.
     """
-    base = 4 + fighter_idx * 11 * 3
+    stride = 11 + (4 if weapon == "flail" else 0)
+    base = 4 + fighter_idx * stride * 3
     out = []
     for row in frames or []:
         try:
@@ -164,7 +166,7 @@ def scan_replay(replay: dict, thresholds: dict | None = None) -> dict:
                               if a not in ATTACK_ACTIONS) / n, 4)
         run = _longest_run(actions)
         run_rate = round(run / n, 4)
-        xs = _frames_fighter_x(frames, idx)
+        xs = _frames_fighter_x(frames, idx, weapon=meta.get("weapon"))
         camp = (sum(1 for x in xs if x < edge or x > width - edge) / len(xs)
                 if xs else 0.0)
         side_report = {

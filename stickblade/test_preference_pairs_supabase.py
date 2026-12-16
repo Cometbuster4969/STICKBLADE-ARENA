@@ -149,8 +149,11 @@ for tier in ("casual", "expert"):
         check("tier: missing migration fails closed", True)
 
 # ------------------------------------------------------------- 3. degrade
-check("degrade: matches failure -> []",
-      make_store(fail_on=("matches",))[0].preference_pairs() == [])
+try:
+    make_store(fail_on=("matches",))[0].preference_pairs()
+    check("degrade: matches query failure surfaces", False)
+except RuntimeError:
+    check("degrade: matches query failure surfaces", True)
 try:
     make_store(fail_on=("votes",))[0].preference_pairs()
     check("degrade: vote query failure surfaces",False)

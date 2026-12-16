@@ -27,7 +27,7 @@ from runtime import (                                    # noqa: F401
     LIVE_STATE, LIVE_STATE_LOCK, MAX_LOG_TICKS,
     _safe_err, _obs_bump, _obs_error, _obs_latency, _row_get,
     _live_init, _live_set, _live_append_turn, _live_clear, _live_snapshot,
-    _live_publish_turn,
+    _live_publish_turn, cancel_token_for, verify_cancel_token,
 )
 from workers import (                                    # noqa: F401
     run_simulation, worker_loop, _adjust_round_seeding,
@@ -67,7 +67,7 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=os.environ.get("CORS_ORIGINS", _DEFAULT_CORS).split(","),
     allow_methods=["GET", "POST", "OPTIONS"],
-    allow_headers=["Content-Type", "X-Admin-Token"],
+    allow_headers=["Content-Type", "X-Admin-Token", "X-Cancel-Token"],
 )
 
 
@@ -84,7 +84,7 @@ async def security_middleware(request: Request, call_next):
         response.headers[k] = v
     return response
 
-print(f"[server] STICKBLADE ARENA v{VERSION} — weapons: sword/flail/bow, "
+print(f"[server] STICKBLADE ARENA v{VERSION} — weapons: sword/dagger/spear/flail/bow, "
       f"modes: macro/joint, benchmark spec "
       f"{BENCH_SPEC_VERSION}/{SPEC_FINGERPRINT}")
 
@@ -291,9 +291,10 @@ def debug_brain_errors(request: Request):
 
 
 @app.get("/api/debug/cooldowns")
-def debug_cooldowns():
+def debug_cooldowns(request: Request):
     """Which models are currently in 429 cooldown, and for how many more
     seconds. Useful to see the circuit-breaker doing its thing live."""
+    security.require_admin(request)
     import time as _t
     try:
         from brains import _COOLDOWN
@@ -306,13 +307,13 @@ def debug_cooldowns():
 
 
 @app.get("/api/debug/openrouter_ping")
-def debug_openrouter_ping(request: Request, model: str = "meta-llama/llama-3.3-70b-instruct:free"):
-    security.require_admin(request)
+def debug_openrouter_ping(request: Request, model: str = "google/gemma-4-31b-it:free"):
     """One-shot OpenRouter call with the simplest possible payload.
     Returns the raw status code + first 400 chars of response body so we
     can confirm: (a) the key works, (b) the model is reachable, (c) what
     error OR gives if it isn't. Bypasses every wrapper in brains.py.
     """
+    security.require_admin(request)
     if not C.OPENROUTER_API_KEY:
         return {"ok": False, "reason": "OPENROUTER_API_KEY not set"}
     if not _valid_model(model):
@@ -644,7 +645,8 @@ def create_match(req: MatchReq, request: Request):
                 "match_length": req.match_length, "seed": req.seed,
                 "fallback_policy": req.fallback_policy,
                 "flip_pinned": req.flip is not None,
-                "max_turns": max_turns_for(req.match_length)}
+                "max_turns": max_turns_for(req.match_length),
+                "cancel_token": cancel_token_for(mid)}
 
 
 @app.get("/api/match/{mid}")
@@ -767,25 +769,34 @@ def match_status(mid: str):
 
 
 @app.post("/api/match/{mid}/cancel")
-def cancel_match(mid: str):
+def cancel_match(mid: str, request: Request):
     """Cancel a queued/running match (action-plan §13).
 
     Sets a flag the worker polls between turns; we can't abort an API call
     that's already in flight, so the match stops at the next turn
     boundary. Finished matches are immutable — they're published data.
+    Requires either admin auth or the per-match `X-Cancel-Token` issued by
+    `POST /api/match`.
     """
     _validate_id(mid)
     m = store.get_match(mid)
     if not m:
         raise HTTPException(404, "no such match")
+    if not security.is_admin(request):
+        tok = request.headers.get("x-cancel-token")
+        if not verify_cancel_token(mid, tok):
+            raise HTTPException(403, "valid X-Cancel-Token or admin access required")
     if m["status"] in ("done", "error"):
         return {"cancelled": False, "reason": f"match already {m['status']}"}
     try:
         ok = store.cancel_match(mid)
     except AttributeError:      # storage backend without cancel support
         raise HTTPException(501, "cancel not supported by this backend")
-    return {"cancelled": bool(ok), "status": "error",
-            "detail": "stopping at the next turn boundary"}
+    if ok:
+        _live_set(mid, cancelled=True)
+        return {"cancelled": True, "status": "error",
+                "detail": "stopping at the next turn boundary"}
+    return {"cancelled": False, "reason": "match already finished or cancelled"}
 
 
 @app.get("/api/replay/{mid}")
@@ -1236,6 +1247,26 @@ def model_stats(sharp: str | None = None, weapon: str | None = None,
             "data_quality": summ, "rows": rows}
 
 
+_EVENTS_CACHE: dict = {}
+_EVENTS_CACHE_LOCK = threading.Lock()
+_EVENTS_CACHE_TTL_S = 60.0
+_EVENTS_CACHE_MAX = 64
+
+
+def _events_cached(key, compute):
+    now = time.monotonic()
+    with _EVENTS_CACHE_LOCK:
+        hit = _EVENTS_CACHE.get(key)
+        if hit and now - hit[0] < _EVENTS_CACHE_TTL_S:
+            return hit[1]
+    val = compute()
+    with _EVENTS_CACHE_LOCK:
+        if len(_EVENTS_CACHE) >= _EVENTS_CACHE_MAX:
+            _EVENTS_CACHE.clear()
+        _EVENTS_CACHE[key] = (now, val)
+    return val
+
+
 @app.get("/api/events")
 def list_events(past: int = 3, future: int = 4, bootstraps: int = 100):
     """Recurring event calendar + archive of decided champions (§31).
@@ -1250,10 +1281,12 @@ def list_events(past: int = 3, future: int = 4, bootstraps: int = 100):
     past = max(0, min(int(past or 0), 24))
     future = max(0, min(int(future or 0), 24))
     bootstraps = max(0, min(int(bootstraps or 0), 500))
-    cal = _calendar(store, past=past, future=future, bootstraps=bootstraps)
-    return {"benchmark_version": BENCHMARK_VERSION,
-            "events": cal,
-            "champions": _champions(store, bootstraps=min(bootstraps, 100))}
+    key = ("list", id(store), past, future, bootstraps)
+    return _events_cached(key, lambda: {
+        "benchmark_version": BENCHMARK_VERSION,
+        "events": _calendar(store, past=past, future=future, bootstraps=bootstraps),
+        "champions": _champions(store, bootstraps=min(bootstraps, 100)),
+    })
 
 
 @app.get("/api/events/{event_id}")
@@ -1264,12 +1297,14 @@ def event_detail(event_id: str, past: int = 6, bootstraps: int = 200):
         raise HTTPException(404, f"unknown event: {event_id}")
     past = max(0, min(int(past or 0), 60))
     bootstraps = max(0, min(int(bootstraps or 0), 500))
-    cal = _calendar(store, past=past, future=1, bootstraps=bootstraps)
-    windows = [c for c in cal if c["event_id"] == event_id]
-    meta = next(e for e in EVENTS if e["id"] == event_id)
-    return {"benchmark_version": BENCHMARK_VERSION,
-            "event": {k: v for k, v in meta.items() if k != "cadence"},
-            "windows": windows}
+    def _build():
+        cal = _calendar(store, past=past, future=1, bootstraps=bootstraps)
+        windows = [c for c in cal if c["event_id"] == event_id]
+        meta = next(e for e in EVENTS if e["id"] == event_id)
+        return {"benchmark_version": BENCHMARK_VERSION,
+                "event": {k: v for k, v in meta.items() if k != "cadence"},
+                "windows": windows}
+    return _events_cached(("detail", id(store), event_id, past, bootstraps), _build)
 
 
 @app.get("/api/costs")
@@ -1285,9 +1320,11 @@ def costs(days: int = 30):
     from costs import rollup, budget_state, budgets, ACCESS_TIERS
     import time as _time
     days = max(1, min(int(days or 30), 365))
-    # Filtered in SQL: a cost endpoint that loads the whole match table is
-    # exactly the kind of self-inflicted load this project keeps auditing.
-    rows = store.export_matches(since=_time.time() - days * 86400,
+    # Filtered in SQL: fetch at least 30 days so the monthly budget check
+    # isn't truncated when callers ask for a shorter display window (e.g.
+    # ?days=1).
+    fetch_days = max(days, 30)
+    rows = store.export_matches(since=_time.time() - fetch_days * 86400,
                                 limit=50000, include_votes=False)
     full = rollup(rows, days=days)
     today = rollup(rows, days=1)
@@ -1390,6 +1427,10 @@ def export_matches(
             # scripted_baseline (who actually decided, not who was asked)
             "evidence",
         ]
+        def _csv_safe(value):
+            if isinstance(value, str) and value and value[0] in ("=", "+", "-", "@", "\t", "\r"):
+                return "'" + value
+            return value
         buf = _io.StringIO()
         w = _csv.DictWriter(buf, fieldnames=cols, extrasaction="ignore",
                             restval="")
@@ -1407,7 +1448,7 @@ def export_matches(
                 1 for v in votes
                 if (v.get("voter_tier") or "casual") == "expert")
             r["votes_casual"] = r["votes_total"] - r["votes_expert"]
-            w.writerow(r)
+            w.writerow({c: _csv_safe(r.get(c)) for c in cols})
         return PlainTextResponse(
             buf.getvalue(), media_type="text/csv",
             headers={"X-Export-Truncated": str(truncated).lower(), "Content-Disposition":

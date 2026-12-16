@@ -32,6 +32,15 @@ const API_ORIGIN = "https://pioneer37-stickman-arena.hf.space";
 const IS_PROD = process.env.NODE_ENV === "production";
 const PUBLIC_API_BASE = process.env.NEXT_PUBLIC_API_BASE
   || "";
+let PUBLIC_API_ORIGIN = "";
+if (PUBLIC_API_BASE) {
+  try {
+    PUBLIC_API_ORIGIN = new URL(PUBLIC_API_BASE).origin;
+  } catch { /* ignore malformed override */ }
+}
+const CONNECT_ORIGINS = Array.from(
+  new Set([API_ORIGIN, PUBLIC_API_ORIGIN].filter(Boolean))
+).join(" ");
 
 const ContentSecurityPolicy = [
   "default-src 'self'",
@@ -44,7 +53,7 @@ const ContentSecurityPolicy = [
   "style-src-elem 'self' 'unsafe-inline'",
   "img-src 'self' data: blob:",
   "font-src 'self' data:",
-  `connect-src 'self' ${API_ORIGIN} https://va.vercel-scripts.com https://vitals.vercel-insights.com`,
+  `connect-src 'self' ${CONNECT_ORIGINS} https://va.vercel-scripts.com https://vitals.vercel-insights.com`,
   "media-src 'self'",
   "worker-src 'self' blob:",
   "object-src 'none'",
@@ -52,7 +61,7 @@ const ContentSecurityPolicy = [
   "form-action 'self'",
   "frame-ancestors 'none'",
   "manifest-src 'self'",
-  "upgrade-insecure-requests",
+  ...(IS_PROD ? ["upgrade-insecure-requests"] : []),
 ].join("; ");
 
 const ReportOnlyTrustedTypes = [
@@ -190,7 +199,7 @@ const nextConfig = {
             value: [
               '</llms.txt>; rel="describedby"; type="text/markdown"',
               '</llms-full.txt>; rel="alternate"; type="text/markdown"; title="Full reference (llms-full.txt)"',
-              '<https://pioneer37-stickman-arena.hf.space/docs>; rel="service-doc"; type="text/html"; title="Backend API docs (FastAPI)"',
+              `<${API_ORIGIN}/api/benchmark/spec>; rel="service-doc"; type="application/json"; title="Benchmark specification (JSON)"`,
             ].join(", "),
           },
         ],

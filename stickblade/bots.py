@@ -13,7 +13,7 @@ Why they live in their own file instead of brains.py:
     the greedy bot is actually greedy," they open this one file.
   * make_brain() routes the "bot:*" model prefix here.
 
-All three bots subclass brains.Brain so they get self.actions,
+All four bots subclass brains.Brain so they get self.actions,
 self.sharp, self.weapon, self.mode, chat() (returns canned line),
 decide_with_timeout() (no-op wrapper). They only override decide().
 
@@ -168,7 +168,6 @@ class DistanceHolderBot(BotBrain):
 #   * exploits knocked-down enemies (commit to overhead)
 #   * bow: variable shot type based on distance
 #   * flail: spin_up if not already spinning (looked at last_action)
-#   * respects facing_enemy (turns around if wrong-facing)
 #
 # Represents the "well-tuned scripted opponent" bar. An LLM that beats
 # this consistently is doing something a scripted state machine can't.
@@ -180,7 +179,6 @@ class ScriptedProBot(BotBrain):
     def decide(self, state):
         d = _distance_of(state)      # blindfolded-safe (raw-coord fallback)
         my_hp = state.get("my_hp", 100)
-        enemy_hp = state.get("enemy_hp", 100)
         my_last = state.get("my_last_action", "ready")
         enemy_height = state.get("enemy_height", "standing")
         my_height = state.get("my_height", "standing")

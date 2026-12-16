@@ -13,9 +13,12 @@ before importing `server`, which imports this.
 """
 from __future__ import annotations
 
+import hashlib
+import hmac
 import os
 import queue
 import re as _re_top
+import secrets
 import threading
 import time
 
@@ -39,8 +42,8 @@ def _safe_err(e) -> str:
     # strip bare sk-* / sk-or-* tokens (BYOK keys might appear raw in
     # upstream error bodies without a bearer/api_key prefix)
     s = _re_top.sub(r"sk-[a-zA-Z0-9_-]{16,}", "<hidden-key>", s)
-    # strip absolute paths
-    s = _re_top.sub(r"/[a-zA-Z0-9_/.-]{12,}", "<path>", s)
+    # strip absolute paths (two or more segments, e.g. /etc/passwd or /app/...)
+    s = _re_top.sub(r"(?:^|(?<=[\s'\"(=:]))/[a-zA-Z0-9_.-]+/[a-zA-Z0-9_/.-]+", "<path>", s)
     # collapse whitespace, clamp
     s = _re_top.sub(r"\s+", " ", s).strip()
     if len(s) > 160:
@@ -48,13 +51,36 @@ def _safe_err(e) -> str:
     # bucket by category if it's a known shape, more useful than the verbatim text
     if "404" in s or "not found" in s.lower():
         return "model not available (404)"
-    if "429" in s or "too many" in s.lower() or "rate" in s.lower():
+    if "429" in s or "too many" in s.lower() or \
+            _re_top.search(r"\brate[\s_-]*limit(?:ed|s|ing)?\b", s, _re_top.I):
         return "rate limited by upstream (429)"
     if "401" in s or "403" in s or "unauthor" in s.lower():
         return "upstream auth failed (check API key)"
     if "timeout" in s.lower() or "timed out" in s.lower():
         return "model timed out"
     return s or "internal error"
+
+
+# Secret used to derive stateless match-cancel tokens returned to the client
+# that created a match. Set CANCEL_TOKEN_SECRET in production so in-flight
+# tokens survive restarts and remain valid across multiple workers; falls back
+# to a random per-process secret in single-process dev/test environments.
+_env_cancel_secret = os.environ.get("CANCEL_TOKEN_SECRET", "").strip()
+_CANCEL_SECRET = (
+    _env_cancel_secret.encode("utf-8")
+    if _env_cancel_secret
+    else secrets.token_bytes(32)
+)
+
+
+def cancel_token_for(mid: str) -> str:
+    return hmac.new(_CANCEL_SECRET, str(mid).encode(), hashlib.sha256).hexdigest()[:32]
+
+
+def verify_cancel_token(mid: str, token: str | None) -> bool:
+    if not token:
+        return False
+    return hmac.compare_digest(str(token), cancel_token_for(mid))
 
 
 OBS = {
@@ -76,8 +102,9 @@ def _obs_bump(key, n=1):
 
 
 def _obs_error(err, where="", provider=None):
+    safe = _safe_err(err)
     with OBS_LOCK:
-        OBS["last_error"] = f"{where}: {str(err)[:180]}"
+        OBS["last_error"] = f"{where}: {safe}" if where else safe
         OBS["last_error_at"] = time.time()
         if provider:
             OBS["provider_errors"][provider] = \

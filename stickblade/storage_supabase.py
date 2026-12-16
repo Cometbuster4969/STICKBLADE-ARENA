@@ -23,6 +23,14 @@ START_ELO = 1000.0
 BUCKET = "replays"
 
 
+def _postgrest_quote(val: str) -> str:
+    """Safely double-quote a PostgREST filter literal for use inside `or=(...)`."""
+    s = str(val)
+    if any(ch in s for ch in ("\x00", "\r", "\n")):
+        raise ValueError("invalid control character in filter value")
+    return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
 class SupabaseStorage:
     def __init__(self, url=None, key=None):
         self.url = (url or os.environ["SUPABASE_URL"]).rstrip("/")
@@ -109,6 +117,7 @@ class SupabaseStorage:
             "mode": mode, "arena": arena, "blindfolded": bool(blindfolded),
             "status": "queued",
             "blind": bool(blind), "voted": False, "flip": False,
+            "cancelled": False,
             # ---- benchmark spec v1.0 provenance ----
             "benchmark_version": BENCHMARK_VERSION,
             "physics_version": PHYSICS_VERSION,
@@ -124,19 +133,27 @@ class SupabaseStorage:
         return mid
 
     def cancel_match(self, mid):
-        """Mark a queued/running match cancelled (action-plan §13)."""
-        try:
-            self._rest("PATCH", "matches", params={"id": f"eq.{mid}"},
-                       body={"cancelled": True, "status": "error",
-                             "error": "cancelled by user"})
-            return True
-        except Exception as e:
-            print(f"[storage] cancel_match failed for {mid}: {e}")
-            return False
+        """Mark a queued/running match cancelled (action-plan §13).
+
+        Matches LocalStorage semantics: only queued/running matches can be
+        cancelled; finished matches are immutable. Returns True only when a
+        row was actually updated.
+        """
+        rows = self._rest(
+            "PATCH", "matches",
+            params={"id": f"eq.{mid}", "status": "in.(queued,running)"},
+            body={"cancelled": True, "status": "error",
+                  "error": "cancelled by user"},
+            prefer="return=representation",
+        )
+        return bool(rows)
 
     def is_cancelled(self, mid):
-        m = self.get_match(mid)
-        return bool(m and m.get("cancelled"))
+        rows = self._rest(
+            "GET", "matches",
+            params={"id": f"eq.{mid}", "select": "cancelled", "limit": "1"},
+        )
+        return bool(rows and rows[0].get("cancelled"))
 
     def set_provenance(self, mid, prov: dict):
         """Persist outcome-side provenance (model/provider actually used,
@@ -221,7 +238,16 @@ class SupabaseStorage:
             # Fail closed rather than marking an unversioned/downgraded
             # result done. Replay upload alone is not a completed match.
             self.set_provenance(mid, provenance)
-        self._rest("PATCH", "matches", params={"id": f"eq.{mid}"}, body=body)
+        rows = self._rest(
+            "PATCH", "matches",
+            params={
+                "id": f"eq.{mid}",
+                "or": "(cancelled.eq.false,cancelled.is.null)",
+            },
+            body=body,
+            prefer="return=representation",
+        )
+        return bool(rows)
 
     def get_match(self, mid):
         rows = self._rest("GET", "matches", params={"id": f"eq.{mid}"})
@@ -297,13 +323,18 @@ class SupabaseStorage:
         since_epoch = _time.time() - window_days * 86400
 
         def _count(params):
-            try:
-                rows = self._rest("GET", "matches",
-                                  params={**params, "select": "id",
-                                          "limit": "10000"})
-                return len(rows)
-            except Exception:
-                return 0
+            r = self.http.request(
+                "GET", f"{self.url}/rest/v1/matches",
+                params={**params, "select": "id", "limit": "1"},
+                headers={"Prefer": "count=exact"},
+            )
+            r.raise_for_status()
+            cr = r.headers.get("content-range") or r.headers.get("Content-Range") or ""
+            if "/" in cr:
+                total = cr.rsplit("/", 1)[-1].strip()
+                if total.isdigit():
+                    return int(total)
+            raise RuntimeError(f"missing Content-Range count header: {cr!r}")
 
         done_win  = _count({"status": "eq.done",
                             "created": f"gte.{since_epoch}"})
@@ -325,9 +356,11 @@ class SupabaseStorage:
         if not a or not b:
             return {"total": 0, "a_wins": 0, "b_wins": 0, "draws": 0,
                     "avg_turns": 0, "recent": []}
-        # PostgREST OR filter: (model_a.eq.A,model_b.eq.B),(model_a.eq.B,model_b.eq.A)
-        or_clause = (f"and(model_a.eq.{a},model_b.eq.{b}),"
-                     f"and(model_a.eq.{b},model_b.eq.{a})")
+        # PostgREST OR filter with safely double-quoted values so arbitrary
+        # strings cannot inject filter grammar operators.
+        qa, qb = _postgrest_quote(a), _postgrest_quote(b)
+        or_clause = (f"and(model_a.eq.{qa},model_b.eq.{qb}),"
+                     f"and(model_a.eq.{qb},model_b.eq.{qa})")
         rows = self._rest("GET", "matches", params={
             "status": "eq.done", "or": f"({or_clause})",
             "order":  "created.desc", "limit": str(limit)})
@@ -441,10 +474,7 @@ class SupabaseStorage:
         if arena:  mparams["arena"]  = f"eq.{arena}"
         if blindfolded is not None:
             mparams["blindfolded"] = f"eq.{'true' if blindfolded else 'false'}"
-        try:
-            matches = self._paged("matches", params=mparams)
-        except Exception:
-            return []
+        matches = self._paged("matches", params=mparams)
         if not matches:
             return []
         mids = [m["id"] for m in matches]
@@ -520,8 +550,9 @@ class SupabaseStorage:
         params = {"order": "rating.desc"}
         from benchmark import SPEC_FINGERPRINT
         params["spec_fingerprint"] = "eq." + (spec_fingerprint or SPEC_FINGERPRINT)
-        if public_only:
-            params["or"] = "(blind.eq.false,voted.eq.true)"
+        # Note: the `elo` table only stores voted-match aggregates and has no
+        # `blind` or `voted` columns; `public_only` is accepted for contract
+        # parity with LocalStorage and StorageContract.
         if sharp:  params["sharp"]  = f"eq.{sharp}"
         if weapon: params["weapon"] = f"eq.{weapon}"
         if mode:   params["mode"]   = f"eq.{mode}"

@@ -34,6 +34,13 @@ export const DISPLAY_NAMES = {
   "nvidia/nemotron-3.5-lightning:free":           "Nemotron 3.5 Lightning",
   // Others
   "openrouter/free":                              "OpenRouter Auto-Router",
+  // Groq (kept in sync with stickblade/config.py ARENA_MODELS)
+  "groq:llama-3.3-70b-versatile":                 "Llama 3.3 70B (Groq)",
+  "groq:llama-3.1-8b-instant":                    "Llama 3.1 8B (Groq, fast)",
+  "groq:openai/gpt-oss-120b":                     "GPT-OSS 120B (Groq)",
+  "groq:openai/gpt-oss-20b":                      "GPT-OSS 20B (Groq)",
+  "groq:deepseek-r1-distill-llama-70b":           "DeepSeek R1 Distill 70B (Groq)",
+  "groq:moonshotai/kimi-k2-instruct":             "Kimi K2 (Groq)",
   // No-API mocks
   "mock:duelist":                                 "Mock Duelist (no API)",
   "mock:berserker":                               "Mock Berserker (no API)",

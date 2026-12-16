@@ -28,10 +28,21 @@ const replay = JSON.parse(
   fs.readFileSync(path.join(WEB, "public/demo_replay.json"), "utf8"));
 
 const calls = [];
+const lineSegments = [];
+const listeners = { win: {}, doc: {} };
 function makeCtx() {
   const noop = () => {};
-  const rec = (name) => (...a) => { calls.push(name); return undefined; };
-  return {
+  let lastMove = null;
+  const rec = (name) => (...a) => {
+    calls.push(name);
+    if (name === "moveTo") lastMove = [a[0], a[1]];
+    if (name === "lineTo" && lastMove) {
+      lineSegments.push({ x1: lastMove[0], y1: lastMove[1], x2: a[0], y2: a[1], strokeStyle: ctxState.strokeStyle });
+      lastMove = [a[0], a[1]];
+    }
+    return undefined;
+  };
+  const ctxState = {
     canvas: { width: 1280, height: 720 },
     setTransform: noop, drawImage: noop, save: noop, restore: noop,
     beginPath: noop, moveTo: rec("moveTo"), lineTo: rec("lineTo"),
@@ -45,6 +56,7 @@ function makeCtx() {
     globalAlpha: 1, lineCap: "", globalCompositeOperation: "", shadowBlur: 0,
     shadowColor: "", lineJoin: "",
   };
+  return ctxState;
 }
 function el(id) {
   return {
@@ -64,14 +76,19 @@ const els = {};
 const document = {
   getElementById: (id) => (els[id] ||= el(id)),
   createElement: (t) => el(t),
-  addEventListener: () => {}, removeEventListener: () => {},
+  addEventListener: (ev, fn) => { (listeners.doc[ev] ||= []).push(fn); },
+  removeEventListener: (ev, fn) => { listeners.doc[ev] = (listeners.doc[ev] || []).filter((f) => f !== fn); },
   head: { appendChild: () => {} }, body: { appendChild: () => {} },
 };
 let rafCount = 0;
 const sandbox = {
   document, console,
-  window: { devicePixelRatio: 1, addEventListener: () => {}, removeEventListener: () => {},
-            matchMedia: () => ({ matches: false, addEventListener: () => {} }) },
+  window: {
+    devicePixelRatio: 1,
+    addEventListener: (ev, fn) => { (listeners.win[ev] ||= []).push(fn); },
+    removeEventListener: (ev, fn) => { listeners.win[ev] = (listeners.win[ev] || []).filter((f) => f !== fn); },
+    matchMedia: () => ({ matches: false, addEventListener: () => {} }),
+  },
   requestAnimationFrame: (fn) => { if (rafCount++ < 3) setTimeout(() => fn(rafCount * 16), 0); return rafCount; },
   cancelAnimationFrame: () => {},
   setTimeout, clearTimeout, setInterval: () => 0, clearInterval: () => {},
@@ -98,5 +115,29 @@ setTimeout(() => {
   console.log("primitive mix:", kinds);
   console.log("isAlive after frames:", api.isAlive && api.isAlive());
   if (calls.length < 100) { console.error("FAIL: too few draw calls"); process.exit(1); }
+  // Verify sword debug overlay aligns with local +Y (pommel->tip length = 86px)
+  // rather than rotated 90 deg along local +X.
+  const f0 = replay.frames[0];
+  const off = 4 + 10 * 3; // fighter 0 sword body [x, y, angle]
+  const sx = f0[off], sy = f0[off + 1], sa = f0[off + 2];
+  const tipX = sx - 52 * Math.sin(sa), tipY = 720 - (sy + 52 * Math.cos(sa));
+  const pomX = sx - (-34) * Math.sin(sa), pomY = 720 - (sy + (-34) * Math.cos(sa));
+  const matchedBlade = lineSegments.some((s) =>
+    Math.hypot(s.x1 - pomX, s.y1 - pomY) < 20 &&
+    Math.hypot(s.x2 - tipX, s.y2 - tipY) < 20);
+  if (!matchedBlade) {
+    console.error("FAIL: debug overlay sword blade does not match local +Y geometry");
+    process.exit(1);
+  }
+  // Verify destroy() cleans up global listeners.
+  api.destroy();
+  for (const [scope, map] of [["window", listeners.win], ["document", listeners.doc]]) {
+    for (const [ev, fns] of Object.entries(map)) {
+      if (fns.length !== 0) {
+        console.error(`FAIL: leaked ${scope} listener for ${ev}: ${fns.length}`);
+        process.exit(1);
+      }
+    }
+  }
   console.log("PASS");
 }, 200);

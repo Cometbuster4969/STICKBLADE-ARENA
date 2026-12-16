@@ -123,17 +123,34 @@ def _extract_json(text):
     if not text:
         raise ValueError("empty response")
     text = re.sub(r"```(json)?", "", text).strip()
-    m = re.search(r"\{.*\}", text, re.S)
-    if not m:
-        raise ValueError("no json in response")
-    try:
-        return json.loads(m.group(0))
-    except json.JSONDecodeError as e:
-        # Most JSON parse failures are trailing commas / unescaped quotes
-        # from small models. Try one cleanup pass before giving up so the
-        # retry loop only sees genuinely-broken responses.
-        cleaned = re.sub(r",(\s*[}\]])", r"\1", m.group(0))   # trailing commas
-        return json.loads(cleaned)
+    # Try balanced JSON decoding from each '{' so trailing prose containing
+    # braces (e.g. "note: {example}") doesn't break a greedy regex capture.
+    dec = json.JSONDecoder()
+    pos = 0
+    last_err = None
+    while True:
+        start = text.find("{", pos)
+        if start == -1:
+            break
+        try:
+            obj, _end = dec.raw_decode(text, start)
+            if isinstance(obj, dict):
+                return obj
+        except json.JSONDecodeError as e:
+            last_err = e
+            # Most JSON parse failures are trailing commas from small models;
+            # retry once on the balanced slice from `start` to matching '}'.
+            cleaned = re.sub(r",(\s*[}\]])", r"\1", text[start:])
+            try:
+                obj, _end = dec.raw_decode(cleaned)
+                if isinstance(obj, dict):
+                    return obj
+            except json.JSONDecodeError as e2:
+                last_err = e2
+        pos = start + 1
+    if last_err is not None:
+        raise last_err
+    raise ValueError("no json in response")
 
 
 def _sanitize(d, allowed=None):
@@ -396,12 +413,23 @@ def _buddies_for(brain, k=2):
     Returns [] for non-OpenRouter brains.
     """
     model_id = getattr(brain, "model", None)
-    if not model_id or "/" not in model_id:
+    is_groq = isinstance(brain, GroqBrain)
+    if not model_id or (not is_groq and "/" not in model_id):
         return []
-    if not C.OPENROUTER_API_KEY:
+    if not C.OPENROUTER_API_KEY and not C.GROQ_API_KEY:
         return []                           # no key, can't construct buddies
-    tier = _MODEL_TIER.get(model_id, "mid") # unknown ids default to mid tier
-    pool = [m for m in _BUDDY_POOLS.get(tier, []) if m != model_id]
+    lookup_id = (
+        "groq:" + model_id
+        if is_groq and not model_id.startswith("groq:")
+        else model_id
+    )
+    tier = _MODEL_TIER.get(lookup_id, "mid") # unknown ids default to mid tier
+    pool = [m for m in _BUDDY_POOLS.get(tier, []) if m != lookup_id]
+    # Skip buddies whose provider key isn't configured so we never build
+    # dead httpx.Client pools that immediately 401.
+    pool = [m for m in pool
+            if (bool(C.GROQ_API_KEY) if m.startswith("groq:")
+                else bool(C.OPENROUTER_API_KEY))]
     # Remove cooling-down models (429'd recently, upstream still throttled)
     now = _time.time()
     pool = [m for m in pool if _COOLDOWN.get(m, 0) < now]
@@ -409,7 +437,7 @@ def _buddies_for(brain, k=2):
     # original 429s it's almost always because that specific provider is
     # throttling globally, so a same-provider buddy will 429 too. Falling
     # back to a different provider is the only way to recover.
-    origin_prov = _PROVIDER_HOST.get(model_id, "")
+    origin_prov = _PROVIDER_HOST.get(lookup_id, "")
     if origin_prov:
         pool.sort(key=lambda m: _PROVIDER_HOST.get(m, "") == origin_prov)
     return pool[:k]
@@ -617,7 +645,11 @@ class Brain:
         # straight to buddies (no point burning a 15s wait for a model
         # we know is currently blocked upstream).
         own_model = getattr(self, "model", "")
-        in_cooldown = _COOLDOWN.get(own_model, 0) > _t.time()
+        own_key = ("groq:" + own_model
+                   if isinstance(self, GroqBrain) and own_model
+                   and not own_model.startswith("groq:")
+                   else own_model)
+        in_cooldown = _COOLDOWN.get(own_key, 0) > _t.time()
         attempts = []
         if not in_cooldown and not self._inflight:
             attempts = [
@@ -687,7 +719,10 @@ class Brain:
             return total
 
         last_err = "no attempts"
+        skip_retry = False
         for idx, (brain, timeout_s) in enumerate(attempts):
+            if idx == 1 and skip_retry:
+                continue
             # Re-check cooldown right before firing — a previous buddy's
             # 429 may have just marked THIS buddy's model as cool too
             # (e.g. shared per-org RPM on Groq). Was: queued buddies
@@ -754,8 +789,8 @@ class Brain:
             # almost always does. Skip the redundant 2nd attempt on the same
             # model and jump to the first buddy (idx 2) immediately.
             if idx == 0 and "reasoning_burnout" in last_err and len(attempts) > 2:
-                # Drop attempt #2 (same-model retry); buddies stay queued.
-                attempts.pop(1)
+                # Skip attempt #2 (same-model retry); buddies stay queued.
+                skip_retry = True
 
             # FAST-FAIL on "unavailable for free" (OpenRouter yanked the
             # :free suffix off this model). Same rationale as
@@ -767,7 +802,7 @@ class Brain:
             # the source, but this fast-fail belt-and-braces the case
             # where OR yanks a slug between roster syncs.
             if idx == 0 and "unavailable for free" in last_err and len(attempts) > 2:
-                attempts.pop(1)
+                skip_retry = True
 
             # Tiny backoff between attempts so we don't immediately re-hit a
             # rate-limit window. Capped at 2s so total recovery stays under
@@ -1041,14 +1076,19 @@ class GeminiBrain(Brain):
                 response_mime_type="application/json")
         r = self.client.models.generate_content(
             model=self.model, contents=self.convo[-7:], config=cfg)
-        # Gemini reports usage as usageMetadata{promptTokenCount,
-        # candidatesTokenCount} rather than OpenAI's `usage` block.
+        # Gemini reports usage as usageMetadata (Pydantic object on google-genai
+        # or dict in fakes/mocks) with prompt_token_count / candidates_token_count.
         try:
-            um = getattr(r, "usage_metadata", None) or {}
-            self._record_usage(um.get("prompt_token_count")
-                               or um.get("promptTokenCount"),
-                               um.get("candidates_token_count")
-                               or um.get("candidatesTokenCount"))
+            um = getattr(r, "usage_metadata", None)
+            if isinstance(um, dict):
+                pt = um.get("prompt_token_count") or um.get("promptTokenCount")
+                ct = um.get("candidates_token_count") or um.get("candidatesTokenCount")
+            elif um is not None:
+                pt = getattr(um, "prompt_token_count", None) or getattr(um, "promptTokenCount", None)
+                ct = getattr(um, "candidates_token_count", None) or getattr(um, "candidatesTokenCount", None)
+            else:
+                pt = ct = None
+            self._record_usage(pt, ct)
         except Exception:
             pass
         txt = r.text
@@ -1064,6 +1104,19 @@ class GeminiBrain(Brain):
                 system_instruction=system,
                 temperature=temperature,
                 max_output_tokens=max_tokens))
+        try:
+            um = getattr(r, "usage_metadata", None)
+            if isinstance(um, dict):
+                pt = um.get("prompt_token_count") or um.get("promptTokenCount")
+                ct = um.get("candidates_token_count") or um.get("candidatesTokenCount")
+            elif um is not None:
+                pt = getattr(um, "prompt_token_count", None) or getattr(um, "promptTokenCount", None)
+                ct = getattr(um, "candidates_token_count", None) or getattr(um, "candidatesTokenCount", None)
+            else:
+                pt = ct = None
+            self._record_usage(pt, ct)
+        except Exception:
+            pass
         return r.text or ""
 
 
@@ -1371,6 +1424,12 @@ class GroqBrain(OpenRouterBrain):
                 _mark_cooldown("groq:" + self.model, retry_after or 15)
             raise ValueError(f"http_{r.status_code}: {err or r.reason_phrase}")
         data = r.json()
+        try:
+            usage = data.get("usage") or {}
+            self._record_usage(usage.get("prompt_tokens"),
+                               usage.get("completion_tokens"))
+        except Exception:
+            pass
         choice = (data.get("choices") or [{}])[0]
         msg = choice.get("message") or {}
         txt = msg.get("content")
@@ -1408,7 +1467,14 @@ class GroqBrain(OpenRouterBrain):
             if r.status_code == 429:
                 _mark_cooldown("groq:" + self.model, retry_after or 15)
             raise ValueError(f"http_{r.status_code}: {err or r.reason_phrase}")
-        return r.json()["choices"][0]["message"]["content"] or ""
+        data = r.json()
+        try:
+            usage = data.get("usage") or {}
+            self._record_usage(usage.get("prompt_tokens"),
+                               usage.get("completion_tokens"))
+        except Exception:
+            pass
+        return data["choices"][0]["message"]["content"] or ""
 
 
 def make_brain(kind, sharp_zones, mode="macro", weapon="sword", api_key=None,

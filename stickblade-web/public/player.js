@@ -87,7 +87,8 @@ function fitCanvas() {
 let bgDirty = true;
 // Defer the first fit until the canvas has a real CSS width (React mount).
 requestAnimationFrame(fitCanvas);
-window.addEventListener("resize", () => { bgDirty = true; fitCanvas(); }, { passive: true });
+const _onResize = () => { bgDirty = true; fitCanvas(); };
+window.addEventListener("resize", _onResize, { passive: true });
 
 /* ---------- background (cached; rebuilt on resize) ---------- */
 const bg = document.createElement("canvas");
@@ -190,10 +191,14 @@ function sfxLethal(){
   tone(55,  0.45, "sine",     0.22, 30);
 }
 function sfxArrow(){ noiseBurst(0.18, 0.08, 4000); tone(1400, 0.18, "sine", 0.04, 700); }
+let _winTimers = [];
+let _killcamTimer = null;
 function sfxWin(){
   const c = audio(); if (!c) return;
-  [523.25, 659.25, 783.99, 1046.5].forEach((f, i) =>
-    setTimeout(() => tone(f, 0.22, "triangle", 0.14), i*110));
+  [523.25, 659.25, 783.99, 1046.5].forEach((f, i) => {
+    const id = setTimeout(() => { if (alive) tone(f, 0.22, "triangle", 0.14); }, i*110);
+    _winTimers.push(id);
+  });
 }
 
 /* ---------- fx state (client-side particles) ---------- */
@@ -551,7 +556,9 @@ function advance(){
       killcamPlayed = true;
       killcamActive = true;
       slowmo = Math.max(slowmo, 3.0);
-      setTimeout(() => {
+      _killcamTimer = setTimeout(() => {
+        _killcamTimer = null;
+        if (!alive) return;
         gotoFrame(lethalFrame - KILLCAM_PREROLL, true);
         playing = true;
         bPlay.textContent = "⏸ Pause";
@@ -647,6 +654,24 @@ function drawDebug(frame, ox, oy) {
         ctx.arc(sx(hb[0], ox), sy(hb[1], oy), HEAD_R, 0, 7);
         ctx.stroke();
       }
+      // flail chain link + ball hitboxes
+      if (WEAPON === "flail") {
+        ctx.strokeStyle = "rgba(190,240,255,0.75)";
+        for (let i = 0; i < 3; i++) {
+          const lb = bodyAt(frame, fi, 11 + i);
+          if (!lb) break;
+          const a = local(lb, 0, -9), c = local(lb, 0, 9);
+          ctx.lineWidth = 3;
+          seg(a, c, ox, oy);
+        }
+        const bb = bodyAt(frame, fi, 14);
+        if (bb) {
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.arc(sx(bb[0], ox), sy(bb[1], oy), 11, 0, 7);
+          ctx.stroke();
+        }
+      }
       void meta;
     }
   }
@@ -676,19 +701,46 @@ function drawDebug(frame, ox, oy) {
           ctx.beginPath(); ctx.arc(sx(bb[0], ox), sy(bb[1], oy), 11, 0, 7);
           ctx.stroke();
         }
+      } else if (WEAPON === "bow") {
+        const bb = bodyAt(frame, fi, 10);
+        if (bb) {
+          const fc = liveFacing(frame, fi, meta);
+          const top = local(bb, 0, 46), bot = local(bb, 0, -46), mid = local(bb, fc * 7, 0);
+          ctx.strokeStyle = sharp.includes("bow_limb") ? "#ff4646" : "#ffd07a";
+          ctx.lineWidth = 4;
+          ctx.beginPath();
+          ctx.moveTo(sx(bot[0], ox), sy(bot[1], oy));
+          ctx.lineTo(sx(mid[0], ox), sy(mid[1], oy));
+          ctx.lineTo(sx(top[0], ox), sy(top[1], oy));
+          ctx.stroke();
+          seg(top, bot, ox, oy);
+          ctx.fillStyle = "#ffd07a";
+          ctx.font = "10px monospace"; ctx.textAlign = "center";
+          ctx.fillText("sharp:" + (sharp.join("+") || "none"),
+                       sx(top[0], ox), sy(top[1], oy) - 10);
+        }
+        for (const [axp, ayp, aa] of arrowsAt(frame, fi)) {
+          const ca = Math.cos(aa), sa = Math.sin(aa);
+          const pt = (ly) => [axp - ly * sa, ayp + ly * ca];
+          ctx.strokeStyle = sharp.includes("arrow_shaft") ? "#ff4646" : "#ffd07a";
+          ctx.lineWidth = 2; seg(pt(0), pt(24), ox, oy);
+          ctx.strokeStyle = sharp.includes("arrowhead") ? "#ff4646" : "#ffd07a";
+          ctx.lineWidth = 3; seg(pt(24), pt(34), ox, oy);
+        }
       } else {
         const g = WEAPON_GEO[WEAPON] || SW;
         const h = bodyAt(frame, fi, 10);
         if (h) {
-          const pommel = local(h, g.pommel, 0), tip = local(h, g.tip, 0);
+          // Physics and drawSword() align blades along local +Y.
+          const pommel = local(h, 0, g.pommel), tip = local(h, 0, g.tip);
           ctx.strokeStyle = "#ffd07a"; ctx.lineWidth = g.w; seg(pommel, tip, ox, oy);
           // sharp zone: the part of the blade that actually cuts this match
-          const zx = g.tip * g.tipFrac;
+          const zy = g.handle + (g.tip - g.handle) * g.tipFrac;
           ctx.strokeStyle = "#ff4646"; ctx.lineWidth = g.w + 3;
-          seg(local(h, zx, 0), tip, ox, oy);
+          seg(local(h, 0, zy), tip, ox, oy);
           if (g.hilt) {
             ctx.strokeStyle = "#ffd07a"; ctx.lineWidth = g.w + 4;
-            seg(local(h, g.handle, 0), local(h, g.handle + 6, 0), ox, oy);
+            seg(local(h, -9, -2), local(h, 9, -2), ox, oy);
           }
           ctx.fillStyle = "#ff4646";
           ctx.beginPath(); ctx.arc(sx(tip[0], ox), sy(tip[1], oy), 4, 0, 7);
@@ -900,23 +952,25 @@ const _seekHandler = (e) => {
   // from the new frame.
 };
 window.addEventListener("replay-seek", _seekHandler);
-document.addEventListener("keydown",(e)=>{
+const _onKeydown = (e) => {
   if (!alive) return;
   if (e.target && (e.target.tagName==="INPUT"||e.target.tagName==="SELECT")) return;
   if (e.code==="Space"){ e.preventDefault(); bPlay.onclick(); }
   if (e.code==="ArrowRight") { gotoFrame(cursor+1,true); }
   if (e.code==="ArrowLeft")  { gotoFrame(cursor-1,true); }
-});
+};
+document.addEventListener("keydown", _onKeydown);
 requestAnimationFrame(loop);
   window.__sbPlayer = {
     destroy(){
       alive = false;
-      // Remove the transcript seek listener so a subsequent player
-      // init doesn't accumulate stale handlers (each initPlayer call
-      // registers one). Belt-and-braces — the `if (!alive) return`
-      // guard inside the handler already makes stale ones no-op,
-      // but explicit cleanup is cleaner.
+      if (_killcamTimer !== null) { clearTimeout(_killcamTimer); _killcamTimer = null; }
+      for (const id of _winTimers) clearTimeout(id);
+      _winTimers = [];
       try { window.removeEventListener("replay-seek", _seekHandler); } catch (_) {}
+      try { window.removeEventListener("resize", _onResize); } catch (_) {}
+      try { document.removeEventListener("keydown", _onKeydown); } catch (_) {}
+      try { document.removeEventListener("pointerdown", _unlockAudio); } catch (_) {}
     },
     isAlive(){ return alive; }, showError };
   return window.__sbPlayer;

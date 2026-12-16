@@ -33,7 +33,7 @@ Versioning policy
   * PHYSICS_VERSION    bump on any change to the simulation: timestep,
                        gravity, damping, geometry, damage constants,
                        collision handling.
-  * PROMPT_VERSION     lives in brains.py (the state/prompt schema). Bump
+  * PROMPT_VERSION     lives in prompts.py (the state/prompt schema). Bump
                        there, per its documented ledger in AGENTS.md.
 
 Any bump invalidates cross-version Elo comparison; the leaderboard and
