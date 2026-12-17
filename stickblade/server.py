@@ -717,6 +717,11 @@ def match_status(mid: str):
     if m["status"] == "done":
         out.update({"engine_winner_side": m["winner_side"],
                     "method": m["method"], "turns": m["turns"]})
+        snap = _live_snapshot(mid)
+        if snap and snap.get("cutoff_reason"):
+            out["cutoff_reason"] = snap["cutoff_reason"]
+            out["wall_clock_ceiling_hit"] = snap["cutoff_reason"] == "wall_clock_ceiling"
+            out["wall_clock_ceiling_s"] = snap.get("wall_clock_ceiling_s")
         fb_a = int(m.get("fallback_turns_a") or 0)
         fb_b = int(m.get("fallback_turns_b") or 0)
         t_turns = int(m.get("turns") or 0)

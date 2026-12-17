@@ -157,11 +157,16 @@ def run_simulation(mid):
             now = _t.time()
             if now - last_cancel_poll >= 1.0:
                 last_cancel_poll = now
-                if store.is_cancelled(mid):
-                    return True
+                try:
+                    if store.is_cancelled(mid):
+                        _live_set(mid, cancelled=True)
+                        return True
+                except Exception as e:
+                    print(f"[worker] cancel poll failed for {mid}: {e}")
             return False
+        sim_frame_limit = 60 * 60 * 10
         while match.phase != Match.PH_OVER and _t.time() < deadline \
-                and sim_frames < 60 * 60 * 10:
+                and sim_frames < sim_frame_limit:
             # User-initiated cancel (action-plan §13). Fast-path checks
             # in-memory LIVE_STATE every frame; DB is polled at most once
             # per second to avoid ~60 req/s against Supabase per match.
@@ -190,6 +195,25 @@ def run_simulation(mid):
             else:
                 _live_set(mid, phase="simulating")
                 sim_frames += 1
+        wall_clock_ceiling_hit = (
+            match.phase != Match.PH_OVER
+            and match.result is None
+            and _t.time() >= deadline
+        )
+        sim_frame_limit_hit = (
+            match.phase != Match.PH_OVER
+            and match.result is None
+            and not wall_clock_ceiling_hit
+            and sim_frames >= sim_frame_limit
+        )
+        cutoff_reason = (
+            "wall_clock_ceiling" if wall_clock_ceiling_hit
+            else "sim_frame_limit" if sim_frame_limit_hit
+            else None
+        )
+        if cutoff_reason:
+            _live_set(mid, cutoff_reason=cutoff_reason,
+                      wall_clock_ceiling_s=deadline_seconds)
         _publish_finalized()   # flush the final turn(s)
         for _ in range(90):
             match.update(1 / 60, False)
@@ -229,6 +253,20 @@ def run_simulation(mid):
 
         replay = rec.build()
         prov = match.build_provenance()
+        if cutoff_reason:
+            meta = replay.setdefault("meta", {})
+            meta["cutoff_reason"] = cutoff_reason
+            meta["wall_clock_ceiling_hit"] = wall_clock_ceiling_hit
+            meta["wall_clock_ceiling_s"] = deadline_seconds
+            prov["cutoff_reason"] = cutoff_reason
+            prov["wall_clock_ceiling_hit"] = wall_clock_ceiling_hit
+            prov["wall_clock_ceiling_s"] = deadline_seconds
+            if isinstance(meta.get("provenance"), dict):
+                meta["provenance"].update({
+                    "cutoff_reason": cutoff_reason,
+                    "wall_clock_ceiling_hit": wall_clock_ceiling_hit,
+                    "wall_clock_ceiling_s": deadline_seconds,
+                })
         if _is_cancelled():
             _obs_bump("matches_cancelled")
             _live_set(mid, cancelled=True)
