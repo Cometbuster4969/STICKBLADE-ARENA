@@ -230,7 +230,9 @@ def _live_snapshot(mid):
                 "total_turns": st.get("total_turns"),
                 "match_length": st.get("match_length"), "seed": st.get("seed"),
                 "started_at": st.get("started_at"),
-                "cancelled": st.get("cancelled", False)}
+                "cancelled": st.get("cancelled", False),
+                "cutoff_reason": st.get("cutoff_reason"),
+                "wall_clock_ceiling_s": st.get("wall_clock_ceiling_s")}
 
 
 def _live_publish_turn(mid, log_entry, f1, f2, flip):

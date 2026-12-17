@@ -50,6 +50,7 @@ export default function WaitPanel({ matchId, cancelToken, modelA, modelB, onRead
   // It carries total_turns, which the MAX_TURNS constant cannot know —
   // sprint/standard/full are 4/12/24 turns (benchmark spec v1.0).
   const [progress, setProgress] = useState(null);
+  const [cutoff, setCutoff] = useState(null);
   const [cancelling, setCancelling] = useState(false);
   const [techOpen, setTechOpen] = useState(false);
   const pollRef = useRef(null);
@@ -95,6 +96,12 @@ export default function WaitPanel({ matchId, cancelToken, modelA, modelB, onRead
           setStatus(s.status);
           if (s.live) setLive(s.live);
           if (s.progress) setProgress(s.progress);
+          if (s.cutoff_reason) {
+            setCutoff({
+              reason: s.cutoff_reason,
+              ceilingS: s.wall_clock_ceiling_s || 180,
+            });
+          }
           if (s.status === "done") {
             if (!readyFiredRef.current) {
               readyFiredRef.current = true;
@@ -139,7 +146,11 @@ export default function WaitPanel({ matchId, cancelToken, modelA, modelB, onRead
   // is simply wrong for a 4-turn sprint.
   const total = progress?.total_turns || MAX_TURNS;
   const headline = status === "done"
-    ? "Match complete — building replay"
+    ? (cutoff?.reason === "wall_clock_ceiling"
+        ? `Hit ${Math.round(cutoff.ceilingS / 60)}-min ceiling — decided on points, building replay`
+        : cutoff?.reason === "sim_frame_limit"
+          ? "Hit simulation frame limit — decided on points, building replay"
+          : "Match complete — building replay")
     : status === "queued"
       ? (qpos > 0 ? `Queued — ${qpos} ${qpos === 1 ? "fight" : "fights"} ahead of you`
                   : "Queued — waiting for a worker")

@@ -37,6 +37,7 @@ vi.mock("@/components/SiteNav", () => ({
 
 import Home from "@/app/page";
 import VotePanel from "@/components/VotePanel";
+import { RevealPanel } from "@/components/JudgePanels";
 import { displayName } from "@/lib/models";
 import { readPredictStreak, writePredictStreak, PREDICT_STREAK_KEY } from "@/lib/prefs";
 import { tieBands } from "@/lib/rating-bands.mjs";
@@ -138,5 +139,34 @@ describe("review regression fixes (frontend)", () => {
     });
     expect(screen.getByText(/Scripted baseline only/i)).toBeTruthy();
     expect(screen.queryByText(/Real-provider data/i)).toBeNull();
+  });
+
+  it("RevealPanel surfaces wall-clock ceiling cutoffs", () => {
+    render(
+      <RevealPanel
+        result={{
+          canvas_a_model: "mock:duelist",
+          canvas_b_model: "mock:berserker",
+          names: { "mock:duelist": "Duelist", "mock:berserker": "Berserker" },
+          engine_winner_side: "a",
+          method: "points",
+          elo_change: {},
+        }}
+        replay={{
+          meta: {
+            wall_clock_ceiling_hit: true,
+            wall_clock_ceiling_s: 180,
+            cutoff_reason: "wall_clock_ceiling",
+            total_turns: 4,
+            fallback_turns: 0,
+          },
+          events: [],
+          thoughts: [],
+        }}
+        voteChoice="a"
+        matchId="m-cutoff"
+      />
+    );
+    expect(screen.getByText(/3-minute wall-clock ceiling/i)).toBeTruthy();
   });
 });
