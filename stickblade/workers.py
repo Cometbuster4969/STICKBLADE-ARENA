@@ -23,6 +23,15 @@ from runtime import (
 )
 
 
+def deadline_seconds_for(weapon: str) -> int:
+    """Wall-clock ceiling for a match, read straight from the fingerprinted
+    benchmark spec (`match_rules_spec`) — single source of truth so the
+    worker and the published spec can never drift apart."""
+    from benchmark import match_rules_spec
+    ceilings = match_rules_spec()["wall_clock_ceiling_s"]
+    return int(ceilings["bow"] if weapon == "bow" else ceilings["melee"])
+
+
 def _rollback_unplayed_turn(match) -> None:
     """Roll the turn counter back to the last stamped turn.
 
@@ -125,21 +134,18 @@ def run_simulation(mid):
         except Exception as e:
             print(f"[quip] failed: {e}")
         # Budget SIM frames only — LLM thinking time must not eat the match.
-        # Hard wall-clock ceiling protects against a hung brain.
-        # Per-weapon deadline. Melee (sword/dagger/spear/flail) completes
-        # in 60-120s for a normal 24-turn match with two real LLMs.
-        # Bow matches are structurally slower: fighters fight at
-        # ~450px distance (kite range), arrows miss more than melee
-        # swings, and gravity + wind lead to more turns before a hit
-        # lands. Live data: a 5-turn bow match hit the 3-min cap at
-        # 74 vs 59 HP and got decided "on points" — user perceives
-        # this as "match stopped mid-way" (see replay 1d0a73faf1d6,
-        # 2026-07-28). Bumping bow to 5 min buys enough headroom for
-        # a full 24-turn ranged exchange without breaking the queue-
-        # DoS protection that 3-min was designed to prevent.
-        # Was flat 3*60 (leftover debug value was 45*60, fixed in
-        # 561a8ba).
-        deadline_seconds = 5 * 60 if match.weapon == "bow" else 3 * 60
+        # Hard wall-clock ceiling protects against a hung brain. The value
+        # comes from the fingerprinted benchmark spec: spec v1.3 set 300 s
+        # for every weapon (melee was 180 s through spec 1.2, which cut
+        # full 24-turn melees mid-match once both sides were real LLMs —
+        # e.g. replay 86e85e068a73, cut at turn 20/24). Bow already had
+        # 300 s: it is structurally slower (kite range, arrows miss more,
+        # gravity + wind → more turns before a hit lands; a 5-turn bow hit
+        # the old 3-min cap at 74 vs 59 HP — replay 1d0a73faf1d6,
+        # 2026-07-28). The ceiling still bounds each match for queue-DoS
+        # purposes; MAX_QUEUE and the per-IP rate limits do the rest.
+        # Was flat 3*60 (leftover debug value was 45*60, fixed in 561a8ba).
+        deadline_seconds = deadline_seconds_for(match.weapon)
         deadline = _t.time() + deadline_seconds
         sim_frames = 0
         # Live wait-screen ticker: publish each turn to LIVE_STATE the moment

@@ -174,14 +174,16 @@ export default function Home() {
   const isBusy = status === "submitting" || status === "running";
 
   // Worst-case wall clock, derived from the per-model turn budgets the
-  // backend actually enforces (brains._timeout_for). Shown as an upper
-  // bound next to the honest "usually 45-90s" so nobody reads a slow
-  // reasoning model as a hang.
+  // backend actually enforces (brains._timeout_for), capped at the
+  // backend's wall-clock ceiling (300 s for every weapon since spec v1.3 —
+  // the server cuts any match off there). Shown as an upper bound next to
+  // the honest "usually 45-90s" so nobody reads a slow reasoning model as
+  // a hang.
   const worstCaseMin = useMemo(() => {
     const perTurn = (meta1?.est_turn_s || 0) + (meta2?.est_turn_s || 0) + 3;
     if (!perTurn || perTurn <= 3) return null;
     const turns = MATCH_LENGTH_TURNS[matchLength] || 12;
-    return Math.max(1, Math.ceil((perTurn * turns) / 60));
+    return Math.min(5, Math.max(1, Math.ceil((perTurn * turns) / 60)));
   }, [meta1, meta2, matchLength]);
 
   const stage = voteResult ? "inspect"

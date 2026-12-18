@@ -22,7 +22,7 @@ const ITEMS = [
    "Provenance (model used, provider, tokens, latency) is stored per turn so the call is at least auditable."],
   ["5. Prompt version 2 is not comparable with version 1 bow cells",
    "The 2026-09-08 bump added movement hints for ranged play. It was additive, but v1 and v2 bow ratings measure slightly different questions.",
-   "Every row carries prompt_version; fits are per version. The current fingerprint is b0efa5eaafab with Pymunk 7.3.1. Versioned storage isolates current ratings from legacy pools; CI asserts the pinned runtime."],
+   "Every row carries prompt_version; fits are per version. The current fingerprint is c79b81e0303d with Pymunk 7.3.1. Versioned storage isolates current ratings from legacy pools; CI asserts the pinned runtime."],
   ["6. Small, rotating free-tier roster",
    "The public roster leans on free OpenRouter and Groq tiers, which rotate and throttle. Coverage of frontier paid models is thin unless a visitor brings their own key.",
    "BYOK is supported per match; keys are never stored. The calibration design targets 4–6 models across ~3 providers, not the whole roster."],

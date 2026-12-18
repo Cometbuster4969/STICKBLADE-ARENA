@@ -47,7 +47,7 @@ import json
 import config as C
 
 # ---------------------------------------------------------------- versions
-BENCHMARK_VERSION = "1.2"
+BENCHMARK_VERSION = "1.3"
 PHYSICS_VERSION = "1.0"
 
 # Match durations (action-plan §17): a sprint exists so a first-time user
@@ -179,7 +179,7 @@ def match_rules_spec() -> dict:
             "the configured turn cap is reached (decided on points)",
             "the wall-clock ceiling is reached (decided on points, flagged)",
         ],
-        "wall_clock_ceiling_s": {"melee": 180, "bow": 300},
+        "wall_clock_ceiling_s": {"melee": 300, "bow": 300},
         "tie_rules": {
             # |hp_a - hp_b| < 0.5 at the turn cap is a draw on points.
             "hp_tie_tolerance": 0.5,

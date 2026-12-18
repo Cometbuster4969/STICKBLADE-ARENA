@@ -432,9 +432,9 @@ def test_worker_flags_wall_clock_ceiling_and_survives_cancel_poll_errors(monkeyp
     def fake_time():
         if sys._getframe(1).f_code.co_name == "run_simulation":
             sim_time_calls["n"] += 1
-            # 1st call sets `deadline = t0 + 180`, 2nd sets `started_at`,
-            # subsequent calls jump past the 180s ceiling.
-            return t0 if sim_time_calls["n"] <= 2 else t0 + 200.0
+            # 1st call sets `deadline = t0 + 300`, 2nd sets `started_at`,
+            # subsequent calls jump past the 300s ceiling.
+            return t0 if sim_time_calls["n"] <= 2 else t0 + 400.0
         return real_time()
 
     monkeypatch.setattr(time, "time", fake_time)
@@ -451,7 +451,7 @@ def test_worker_flags_wall_clock_ceiling_and_survives_cancel_poll_errors(monkeyp
     assert m["status"] == "done"
     replay = server.store.get_replay(mid)
     assert replay["meta"]["wall_clock_ceiling_hit"] is True
-    assert replay["meta"]["wall_clock_ceiling_s"] == 180
+    assert replay["meta"]["wall_clock_ceiling_s"] == 300
     assert replay["meta"]["cutoff_reason"] == "wall_clock_ceiling"
     assert replay["meta"]["provenance"]["wall_clock_ceiling_hit"] is True
 
@@ -459,7 +459,7 @@ def test_worker_flags_wall_clock_ceiling_and_survives_cancel_poll_errors(monkeyp
     st = TestClient(server.app).get(f"/api/match/{mid}").json()
     assert st["cutoff_reason"] == "wall_clock_ceiling"
     assert st["wall_clock_ceiling_hit"] is True
-    assert st["wall_clock_ceiling_s"] == 180
+    assert st["wall_clock_ceiling_s"] == 300
     runtime._live_clear(mid)
 
 

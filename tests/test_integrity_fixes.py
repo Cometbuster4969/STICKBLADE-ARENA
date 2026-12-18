@@ -102,6 +102,17 @@ def test_rollback_unplayed_turn_is_a_noop_when_consistent():
     assert ns.turn == 19
 
 
+def test_worker_deadline_reads_the_fingerprinted_spec():
+    """Spec 1.3: 300 s for every weapon — and the worker must read the
+    ceiling from the fingerprinted spec instead of a hardcoded copy that
+    can silently drift away from what is published."""
+    ceilings = B.match_rules_spec()["wall_clock_ceiling_s"]
+    assert ceilings == {"melee": 300, "bow": 300}
+    assert workers.deadline_seconds_for("bow") == ceilings["bow"] == 300
+    for w in ("sword", "dagger", "spear", "flail"):
+        assert workers.deadline_seconds_for(w) == ceilings["melee"] == 300
+
+
 # ------------------------------------------------------- /api/match seeds
 def test_create_match_draws_a_seed_when_none_is_sent():
     r = CLIENT.post("/api/match", json={"model_a": "mock:duelist",
