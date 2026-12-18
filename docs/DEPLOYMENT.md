@@ -105,7 +105,7 @@ BACKEND_ORIGIN=http://127.0.0.1:8000 npm run build && npm start
 
 - [ ] `/api/health` reports the provider keys you expect
 - [ ] `/api/version` `prompt_version` matches the value the frontend was built against
-- [ ] `/api/benchmark/spec` fingerprint is the one in [docs/BENCHMARK_SPEC.md](./BENCHMARK_SPEC.md) (`b0efa5eaafab` for prompt v2; `029281ed627a` was prompt v1)
+- [ ] `/api/benchmark/spec` fingerprint is the one in [docs/BENCHMARK_SPEC.md](./BENCHMARK_SPEC.md) (`c79b81e0303d` for spec 1.3 / prompt v2; `029281ed627a` was prompt v1)
 - [ ] A scripted match runs end to end and votes: `./tools/run_match.py verify …`
 - [ ] `CORS_ORIGINS` includes the frontend origin
 - [ ] Rate limits are production values, not the relaxed test values

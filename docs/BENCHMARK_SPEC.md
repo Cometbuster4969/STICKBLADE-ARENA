@@ -1,4 +1,4 @@
-# Stickblade Arena — Benchmark Specification v1.2
+# Stickblade Arena — Benchmark Specification v1.3
 
 > This is the prose version of the frozen spec. The machine-readable
 > authority is [`stickblade/benchmark.py`](../stickblade/benchmark.py), which
@@ -8,11 +8,11 @@
 
 | | |
 |---|---|
-| **Benchmark version** | `1.2` |
+| **Benchmark version** | `1.3` |
 | **Physics version** | `1.0` |
 | **Engine** | `pymunk` **7.3.1**, pinned exactly in `stickblade/requirements.txt` — `engine_version` is hashed into the fingerprint, so a floating bound would let a `pip install` rewrite the frozen spec |
 | **Prompt version** | `2` (v1 → v2 on 2026-09-08, additive/soft cutover — AGENTS.md §10.5) |
-| **Spec fingerprint** | `b0efa5eaafab` — prompt v2 + pinned Pymunk 7.3.1; legacy `09de66effd02` / `029281ed627a` are separate, not comparable rating pools |
+| **Spec fingerprint** | `c79b81e0303d` — spec 1.3 (melee ceiling 180 s → 300 s) + prompt v2 + pinned Pymunk 7.3.1; legacy `09de66effd02` / `029281ed627a` are separate, not comparable rating pools |
 | **Data licence** | CC-BY-SA-4.0 |
 | **Code licence** | Apache-2.0 |
 
@@ -102,9 +102,9 @@ velocity and the victim part's velocity, both evaluated at the contact point.
 | `full` (research default, and the historical default) | 24 |
 
 A match ends on a kill, on mutual destruction (draw), at the turn cap
-(decided on remaining HP), or at a wall-clock ceiling (180 s melee, 300 s
-bow — decided on points and flagged). An HP gap under 0.5 at the cap is a
-draw.
+(decided on remaining HP), or at a wall-clock ceiling (300 s for every
+weapon since spec 1.3 — melee was 180 s through spec 1.2; decided on
+points and flagged). An HP gap under 0.5 at the cap is a draw.
 
 ---
 

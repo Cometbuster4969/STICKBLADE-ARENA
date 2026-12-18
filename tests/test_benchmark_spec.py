@@ -1,4 +1,4 @@
-"""Benchmark specification v1.2 — the ruleset must be complete, stable and
+"""Benchmark specification v1.3 — the ruleset must be complete, stable and
 sensitive to change (action-plan §1).
 
 If the physics constants drift and the fingerprint does NOT change, the
@@ -30,7 +30,7 @@ def test_spec_has_every_section_the_action_plan_requires():
 
 
 def test_versions_are_declared():
-    assert B.BENCHMARK_VERSION == "1.2"
+    assert B.BENCHMARK_VERSION == "1.3"
     assert B.PHYSICS_VERSION == "1.0"
     assert isinstance(B.SPEC_FINGERPRINT, str) and len(B.SPEC_FINGERPRINT) == 12
 
@@ -42,7 +42,7 @@ def test_fingerprint_is_stable_across_calls():
 # Pinned per prompt version, mirroring the assertion in ci.yml. The fingerprint
 # hashes PROMPT_VERSION *and* `physics.engine_version`, so it moves when either
 # the prompt or the resolved pymunk version changes.
-PINNED_FINGERPRINTS = {2: "b0efa5eaafab"}  # spec 1.2, not the legacy prompt-only pool
+PINNED_FINGERPRINTS = {2: "c79b81e0303d"}  # spec 1.3, not the legacy prompt-only pool
 PINNED_ENGINE = "pymunk==7.3.1"
 
 
@@ -53,7 +53,7 @@ def test_engine_version_is_pinned_in_requirements():
     so an unpinned `pymunk>=7.0` lets a routine `pip install` change the
     frozen spec without touching a line of this repository. Under the
     legacy spec 1.0/prompt v2, pymunk 7.3.0 hashed to 09de66effd02 and
-    7.3.1 to 0330fdac94ab. Spec 1.2 intentionally uses a separate pool. That is exactly the silent-drift failure the version story
+    7.3.1 to 0330fdac94ab. Specs 1.2+ intentionally use separate pools. That is exactly the silent-drift failure the version story
     exists to prevent, so the requirement is asserted here rather than trusted.
     """
     from pathlib import Path

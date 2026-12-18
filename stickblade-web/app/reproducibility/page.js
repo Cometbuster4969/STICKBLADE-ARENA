@@ -41,7 +41,7 @@ python3 -m pytest tests -q            # PostgreSQL tests skip unless STICKBLADE_
         <Pre>{`./tools/run_match.py simulate --a bot:pro --b mock:duelist --seed 20260909 \\
     --weapon bow --arena ice --length sprint --fallback-policy strict --out /tmp/m.json
 python3 tools/verify_replay.py /tmp/m.json    # actual deterministic reconstruction
-python3 stickblade/benchmark.py --fingerprint  # b0efa5eaafab: prompt v2 + Pymunk 7.3.1`}</Pre>
+python3 stickblade/benchmark.py --fingerprint  # c79b81e0303d: spec 1.3, prompt v2 + Pymunk 7.3.1`}</Pre>
         <P>Run it twice; the frames and action log are identical.</P>
       </Section>
 

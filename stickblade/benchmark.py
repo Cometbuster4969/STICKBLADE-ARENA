@@ -47,7 +47,7 @@ import json
 import config as C
 
 # ---------------------------------------------------------------- versions
-BENCHMARK_VERSION = "1.2"
+BENCHMARK_VERSION = "1.3"
 PHYSICS_VERSION = "1.0"
 
 # Match durations (action-plan §17): a sprint exists so a first-time user
@@ -179,7 +179,7 @@ def match_rules_spec() -> dict:
             "the configured turn cap is reached (decided on points)",
             "the wall-clock ceiling is reached (decided on points, flagged)",
         ],
-        "wall_clock_ceiling_s": {"melee": 180, "bow": 300},
+        "wall_clock_ceiling_s": {"melee": 300, "bow": 300},
         "tie_rules": {
             # |hp_a - hp_b| < 0.5 at the turn cap is a draw on points.
             "hp_tie_tolerance": 0.5,
@@ -473,6 +473,13 @@ def verify_replay(replay: dict) -> dict:
         if not checks["action_log_complete"]:
             notes.append(f"action log has {len(action_log)} entries for "
                          f"{turns} turns")
+        if meta.get("cutoff_reason"):
+            ceil = meta.get("wall_clock_ceiling_s")
+            notes.append(
+                f"match ended early by {meta['cutoff_reason']}"
+                + (f" ({ceil}s ceiling)" if ceil else "")
+                + " — decided on points from current HP; "
+                  "not a full-length result")
         ok = all(checks.values())
         if ok:
             notes.append("structural checks passed; no physics re-simulation performed")
