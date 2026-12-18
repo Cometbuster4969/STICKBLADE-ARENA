@@ -12,7 +12,7 @@
 > Never delete deprioritized items — keep them as ledger entries so future
 > sessions don't re-propose them.
 
-**Last updated:** 2026-12-16 · code-review security/correctness remediation on `arena/26507e09-stickblade-arena` (base `f5b4d43`); physics/prompt-versioned items #9 and #14 held for version-bump decision.
+**Last updated:** 2026-12-16 · wall-clock cutoff flagging & cancel-poll resilience on `arena/35a2175c-stickblade-arena` (base `7af4e54`, post PR #18 merge); production deployment of PR #18 still pending per live Supabase `09de66effd02` / v1.0 rows.
 
 **Historical self-assessed grades (2026-09-08; not current independent validation):** Codebase 8.8 (was 8.4) · Security 8.7 · Research 8.6 (was 8.2)
 
@@ -191,6 +191,13 @@ curl -s https://raw.githubusercontent.com/Cometbuster4969/STICKBLADE-ARENA/main/
 
 Reverse chronological. Every ship gets: date · commit(s) · one-line summary.
 Long commits get a "Why it mattered" note.
+
+### Wall-clock cutoff flagging & cancel-poll resilience (Dec 16, 2026; local branch `arena/35a2175c-stickblade-arena`)
+
+- **Verified live prod lag:** live Supabase (`lohfrvrwhudjonbhibzx`) matches through `2026-12-16 22:04 UTC` (`7b9bef67aa30`) still carry `benchmark_version: "1.0"` and `spec_fingerprint: "09de66effd02"`, confirming production has not yet deployed merged PR #18 (`7af4e54`, `1.2` / `b0efa5eaafab`). Deploying `main` removes the 60 Hz synchronous `store.is_cancelled()` HTTP polling bottleneck.
+- **Explicit cutoff flagging (`workers.py`, `server.py`, `WaitPanel.js`, `JudgePanels.js`):** stamps `cutoff_reason`, `wall_clock_ceiling_hit`, and `wall_clock_ceiling_s` onto `replay.meta`, `replay.meta.provenance`, and `LIVE_STATE` whenever the wall-clock ceiling or simulation frame limit ends a match early, matching `benchmark.py:180` ("decided on points, flagged"). Normal completed fights stay byte-identical.
+- **Cancel-poll resilience (`workers.py`):** catches transient exceptions from `store.is_cancelled(mid)` inside `_is_cancelled()` so a brief DB blip cannot crash a healthy match; `finish_match` still enforces `or=(cancelled.eq.false,cancelled.is.null)` at the DB level.
+- **Verification:** `SDL_VIDEODRIVER=dummy .venv/bin/pytest -q tests/test_review_fixes.py tests/test_api_schema.py tests/test_benchmark_spec.py tests/test_replay_determinism.py` → `86 passed` (full run prior to adding the two snapshot keys: `382 passed, 9 skipped`, only the new `cutoff_reason` test failed until `_live_snapshot` forwarded both fields); `npm test` → `5/5` node + `12/12` vitest; `npm run check:player` → `PASS`; `npm run build` → `17/17` static routes.
 
 ### Code-review remediation pass (Dec 16, 2026; local branch `arena/26507e09-stickblade-arena`)
 

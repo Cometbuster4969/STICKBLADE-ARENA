@@ -412,3 +412,54 @@ def test_cancel_token_secret_env_override():
     r3 = subprocess.run([sys.executable, "-c", code], env=env_other, capture_output=True, text=True, check=True)
     assert r3.stdout.strip().splitlines()[-1] != tok1
 
+
+def test_worker_flags_wall_clock_ceiling_and_survives_cancel_poll_errors(monkeypatch):
+    import workers
+    import conftest
+    conftest.init_pygame()
+
+    # Keep physics fast; simulate the wall-clock ceiling expiring right after
+    # the match starts while is_cancelled() transiently fails.
+    mid = server.store.create_match(
+        "mock:duelist", "mock:berserker", ["tip"],
+        blind=False, weapon="sword", match_length="full", seed=17,
+    )
+    runtime._live_init(mid)
+
+    t0 = time.time()
+    real_time = time.time
+    sim_time_calls = {"n": 0}
+    def fake_time():
+        if sys._getframe(1).f_code.co_name == "run_simulation":
+            sim_time_calls["n"] += 1
+            # 1st call sets `deadline = t0 + 180`, 2nd sets `started_at`,
+            # subsequent calls jump past the 180s ceiling.
+            return t0 if sim_time_calls["n"] <= 2 else t0 + 200.0
+        return real_time()
+
+    monkeypatch.setattr(time, "time", fake_time)
+    cancel_calls = {"n": 0}
+    def flaky_is_cancelled(_mid):
+        cancel_calls["n"] += 1
+        raise RuntimeError("transient db blip")
+    monkeypatch.setattr(server.store, "is_cancelled", flaky_is_cancelled)
+
+    workers.run_simulation(mid)
+    assert cancel_calls["n"] >= 1
+
+    m = server.store.get_match(mid)
+    assert m["status"] == "done"
+    replay = server.store.get_replay(mid)
+    assert replay["meta"]["wall_clock_ceiling_hit"] is True
+    assert replay["meta"]["wall_clock_ceiling_s"] == 180
+    assert replay["meta"]["cutoff_reason"] == "wall_clock_ceiling"
+    assert replay["meta"]["provenance"]["wall_clock_ceiling_hit"] is True
+
+    # Live status exposes the cutoff immediately before _delayed_clear runs.
+    st = TestClient(server.app).get(f"/api/match/{mid}").json()
+    assert st["cutoff_reason"] == "wall_clock_ceiling"
+    assert st["wall_clock_ceiling_hit"] is True
+    assert st["wall_clock_ceiling_s"] == 180
+    runtime._live_clear(mid)
+
+

@@ -156,6 +156,16 @@ export function RevealPanel({ result, replay, voteChoice, prediction,
           <b>{integrity?.fully_llm_controlled ? "fully model-controlled"
             : `${fallbackTurns}/${integrity?.total_turns || "?"} turns used the scripted fallback`}</b>
         </div>
+        {(replay?.meta?.wall_clock_ceiling_hit || replay?.meta?.cutoff_reason) && (
+          <div style={{ color: "var(--gold)" }}>
+            Cutoff:{" "}
+            <b>
+              {replay.meta.cutoff_reason === "sim_frame_limit"
+                ? "stopped early at the simulation frame limit (decided on points)"
+                : `stopped early at the ${Math.round((replay.meta.wall_clock_ceiling_s || 180) / 60)}-minute wall-clock ceiling (decided on points)`}
+            </b>
+          </div>
+        )}
         <div style={{ color: "var(--mute)", fontSize: 11.5 }}>
           Human-Voted Elo reflects human judgements of tactical decision
           quality, not only match wins.
