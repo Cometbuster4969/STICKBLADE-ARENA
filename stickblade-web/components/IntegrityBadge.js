@@ -34,6 +34,7 @@ export default function IntegrityBadge({ matchId, compact = false }) {
   const failed = Object.entries(checks).filter(([, v]) => !v).map(([k]) => k);
   const ag = rep.anti_gaming || {};
   const flags = ag.flags || [];
+  const notes = rep.notes || [];
 
   if (compact) {
     return (
@@ -105,6 +106,12 @@ export default function IntegrityBadge({ matchId, compact = false }) {
           </span>
         ))}
       </div>
+      {notes.length > 0 && (
+        <ul style={{ margin: "10px 0 0", paddingLeft: 18, fontSize: 12,
+                     color: "var(--dim)", lineHeight: 1.7 }}>
+          {notes.map((n) => <li key={n}>{n}</li>)}
+        </ul>
+      )}
       {flags.length > 0 && (
         <div style={{ marginTop: 10, padding: "8px 10px", borderRadius: 6,
                       border: "1px solid rgba(255, 197, 71, 0.35)",

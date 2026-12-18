@@ -473,6 +473,13 @@ def verify_replay(replay: dict) -> dict:
         if not checks["action_log_complete"]:
             notes.append(f"action log has {len(action_log)} entries for "
                          f"{turns} turns")
+        if meta.get("cutoff_reason"):
+            ceil = meta.get("wall_clock_ceiling_s")
+            notes.append(
+                f"match ended early by {meta['cutoff_reason']}"
+                + (f" ({ceil}s ceiling)" if ceil else "")
+                + " — decided on points from current HP; "
+                  "not a full-length result")
         ok = all(checks.values())
         if ok:
             notes.append("structural checks passed; no physics re-simulation performed")

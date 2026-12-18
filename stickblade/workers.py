@@ -23,6 +23,20 @@ from runtime import (
 )
 
 
+def _rollback_unplayed_turn(match) -> None:
+    """Roll the turn counter back to the last stamped turn.
+
+    `_start_thinking` increments `match.turn` before the LLMs answer, but
+    `_record_turn` only runs at `_begin_sim`. A wall-clock cutoff landing
+    mid-think therefore leaves turn N counted while action_log holds N-1
+    entries — replay meta, the DB row and the action log disagree and the
+    replay-integrity `action_log_complete` check fails. Roll the counter
+    back so a cut match reports exactly the turns it actually played.
+    """
+    if match.turn > len(match.action_log):
+        match.turn = len(match.action_log)
+
+
 def run_simulation(mid):
     """Worker: run one headless match and store the replay (names hidden)."""
     import time as _t
@@ -215,12 +229,18 @@ def run_simulation(mid):
             _live_set(mid, cutoff_reason=cutoff_reason,
                       wall_clock_ceiling_s=deadline_seconds)
         _publish_finalized()   # flush the final turn(s)
+        if match.result is None:    # timeout/ceiling hit mid-match:
+            # A cutoff can land while a turn is still thinking: roll the
+            # counter back to the last stamped turn, finish on points from
+            # current HP, and do it BEFORE the tail frames — the terminal
+            # frame must be recorded after PH_OVER so the replay ends with
+            # over=1 (integrity `result_consistent`).
+            _rollback_unplayed_turn(match)
+            match._finish()         # decide on points from current HP
         for _ in range(90):
             match.update(1 / 60, False)
             fx.update(1 / 60)
             rec.tick()
-        if match.result is None:    # timeout/ceiling hit mid-match:
-            match._finish()         # decide on points from current HP
         res = match.result
         if res["winner"] is None:
             side = "draw"

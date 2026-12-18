@@ -615,13 +615,20 @@ def create_match(req: MatchReq, request: Request):
         mode = req.mode
         arena = req.arena
         blindfolded = bool(req.blindfolded)
+        # Benchmark provenance requires an integer seed: the replay
+        # integrity panel checks it (`seed_present`), and a seeded match
+        # re-simulates bit-for-bit from its action log. The UI sends null
+        # for "random" — draw one here so every published match ships
+        # seeded instead of with a NULL the verifier can never accept.
+        import secrets as _secrets
+        seed = req.seed if req.seed is not None else _secrets.randbelow(2 ** 31)
         mid = store.create_match(req.model_a, req.model_b, sharp, req.blind,
                                  weapon, mode=mode, arena=arena,
                                  blindfolded=blindfolded,
-                                 seed=req.seed, match_length=req.match_length,
+                                 seed=seed, match_length=req.match_length,
                                  fallback_policy=req.fallback_policy)
         MATCH_MODES[mid] = {"mode": mode, "weapon": weapon, "arena": arena,
-                            "blindfolded": blindfolded, "seed": req.seed,
+                            "blindfolded": blindfolded, "seed": seed,
                             "match_length": req.match_length,
                             "fallback_policy": req.fallback_policy}
         _obs_bump("matches_created")
@@ -642,7 +649,7 @@ def create_match(req: MatchReq, request: Request):
         jobs.put(mid)
         return {"match_id": mid, "status": "queued", "mode": mode,
                 "weapon": weapon, "arena": arena,
-                "match_length": req.match_length, "seed": req.seed,
+                "match_length": req.match_length, "seed": seed,
                 "fallback_policy": req.fallback_policy,
                 "flip_pinned": req.flip is not None,
                 "max_turns": max_turns_for(req.match_length),
