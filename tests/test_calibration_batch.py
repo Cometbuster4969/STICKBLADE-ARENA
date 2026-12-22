@@ -249,7 +249,7 @@ def test_local_run_writes_plan_results_csv_and_audit(tmp_path):
         assert r["model_used_a"] in ("bot:pro", "mock:duelist")
         assert r["evidence"] == "scripted_baseline"
         assert r["eligibility_status"] in ("ranking_eligible", "excluded")
-        assert r["benchmark_version"] == "1.2"
+        assert r["benchmark_version"] == "1.3"
         assert r["prompt_version"] == 2
         assert r["spec_fingerprint"]
         assert r["seed"] is not None

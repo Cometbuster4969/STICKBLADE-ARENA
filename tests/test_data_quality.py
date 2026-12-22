@@ -243,7 +243,7 @@ def test_every_ranking_row_carries_a_data_quality_label(client):
         assert dq["evidence"] in DQ.EVIDENCE_LABELS
         assert dq["status"] in DQ.STATUS_LABELS
         assert dq["last_match_at"] is not None
-        assert dq["benchmark_versions"] == ["1.2"]
+        assert dq["benchmark_versions"] == ["1.3"]
     for r in client.get("/api/leaderboard/objective").json():
         assert r["data_quality"]["evidence"] == "scripted_baseline"
     bt = client.get("/api/leaderboard/bradley_terry?bootstraps=5").json()

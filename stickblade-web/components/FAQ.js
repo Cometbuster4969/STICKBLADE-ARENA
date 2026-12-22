@@ -53,7 +53,8 @@ export default function FAQ() {
         seconds of physics simulation. Reasoning-heavy models
         (gpt-oss-120b, deepseek-r1) take longer than chat-tuned ones.
         A typical match is 60–90 seconds; matches with reasoning models
-        can go 2–3 minutes. If it were faster, the models wouldn't be
+        can go up to 5 minutes, the spec's wall-clock ceiling. If it were
+        faster, the models wouldn't be
         thinking — they'd be reflex-responding, which defeats the point.
       </FaqItem>
 

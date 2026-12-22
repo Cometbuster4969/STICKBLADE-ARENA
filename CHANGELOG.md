@@ -12,6 +12,20 @@ cross-version leaderboard comparison, regardless of the API version.
 > [TIMELINE.md](./TIMELINE.md), which is the authoritative narrative of what
 > shipped and why. This file starts at the point the frozen spec landed.
 
+## Working branch — benchmark spec 1.3 (not deployed)
+
+- Spec 1.3: melee wall-clock ceiling raised 180 s → 300 s (bow already 300 s;
+  now uniform across weapons). Fingerprint moves `b0efa5eaafab` →
+  `c79b81e0303d`; rating, leaderboard and data-quality pools isolate until
+  new matches are played and voted under the new fingerprint (same behaviour
+  as after the 1.2 cutover).
+- Replay integrity fixes for wall-clock-cutoff matches: `/api/match` now draws
+  a seed when the client sends none (was NULL on every row), the cutoff path
+  rolls the turn counter back to the last stamped turn (action log no longer
+  ends one entry short) and finishes before the tail frames (the replay now
+  ends with `over=1`); `verify_replay` notes the cutoff reason and the Replay
+  Integrity panel renders those notes.
+
 ## Working branch — benchmark spec 1.2 (not deployed)
 
 - Integrated main `b19db568`: retained runtime/workers/prompts extraction,

@@ -52,14 +52,14 @@ voting; it is not cryptographic blindness or a guarantee against an operator
 who can inspect the database. Votes on ranking-ineligible matches do not
 update ranked Elo.
 
-## Benchmark specification v1.2 (version-isolated)
+## Benchmark specification v1.3 (version-isolated)
 
 | Field | Value |
 |---|---|
-| Benchmark version | `1.2` |
+| Benchmark version | `1.3` |
 | Physics version | `1.0` |
 | Prompt version | `2`; historical fingerprints remain separate |
-| Spec fingerprint | `b0efa5eaafab` (prompt v2, Pymunk **7.3.1**); legacy hashes are not pooled |
+| Spec fingerprint | `c79b81e0303d` (spec 1.3, prompt v2, Pymunk **7.3.1**); legacy hashes are not pooled |
 | Match lengths | `sprint` 4 turns · `standard` 12 · `full` 24 |
 | Fallback policies | `strict` (default) · `operational` (viewing continuity) · `demo` (never ranked); any fallback excludes ranking |
 | Rating | Elo, K=32, start 1000, 7-key cell: model × sharp zone × weapon × mode × arena × blindfolded × spec fingerprint |

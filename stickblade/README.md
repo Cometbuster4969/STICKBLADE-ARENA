@@ -59,7 +59,7 @@ scripted baselines are not real-provider evidence.
 - Macro actions or joint-level control; normal, ice and low-gravity arenas.
 - Match lengths: sprint 4, standard 12, full 24 turns. A fight can end earlier.
 - Current protocol: benchmark **1.2**, physics **1.0**, prompt **2**,
-  Pymunk **7.3.1**, fingerprint **`b0efa5eaafab`**.
+  Pymunk **7.3.1**, fingerprint **`c79b81e0303d`**.
 - Ratings isolate model × sharp zone × weapon × mode × arena × blindfolded
   variant × spec fingerprint. Historical pools are not current-spec ratings.
 

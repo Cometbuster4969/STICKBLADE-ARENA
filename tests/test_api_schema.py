@@ -37,7 +37,7 @@ def test_version_endpoint_pins_the_benchmark_versions():
 
 def test_benchmark_spec_endpoint_returns_the_frozen_ruleset():
     spec = CLIENT.get("/api/benchmark/spec").json()
-    assert spec["benchmark_version"] == "1.2"
+    assert spec["benchmark_version"] == "1.3"
     assert spec["fingerprint"] == server.SPEC_FINGERPRINT
     assert "physics" in spec and "rating" in spec and "voting" in spec
     assert spec["rating"]["k_factor"] == 32
@@ -149,7 +149,7 @@ def _finished_match(**body):
 def test_full_match_flow_with_provenance_and_integrity():
     mid = _finished_match()
     st = CLIENT.get(f"/api/match/{mid}").json()
-    assert st["benchmark"]["benchmark_version"] == "1.2"
+    assert st["benchmark"]["benchmark_version"] == "1.3"
     assert st["benchmark"]["seed"] == 2024
     assert st["benchmark"]["match_length"] == "sprint"
     assert "integrity" in st
@@ -303,7 +303,7 @@ def test_metrics_and_status_report_operational_state():
     assert "uptime_s" in m and "queue" in m and "storage" in m
     assert m["alert_thresholds"]["match_failure_rate"] == 0.05
     s = CLIENT.get("/api/status").json()
-    assert s["benchmark_version"] == "1.2"
+    assert s["benchmark_version"] == "1.3"
     assert "components" in s and "health" in s
     # Status page contract (next-step priority 4): replay storage, last
     # incident and degraded modes are part of the payload, and an
