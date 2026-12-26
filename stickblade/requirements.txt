@@ -7,6 +7,8 @@ pymunk==7.3.1
 fastapi==0.162.0
 uvicorn==0.54.0
 httpx==0.28.1
+# Server-side Stripe Checkout + signed webhook verification.
+stripe==17.2.0
 # Optional — only needed for direct GPT/Gemini brains (OpenRouter needs none):
 openai==3.42.0
 google-genai==2.34.0

@@ -27,6 +27,7 @@ uses same-origin `/api/*`, proxied by Next.js to `BACKEND_ORIGIN`. Browser-facin
 | `/history` | Recent matches |
 | `/replay?id=…` | Shareable replay and voting |
 | `/tournament` | Tournament brackets |
+| `/account` | Optional Google sign-in, credit balance and Stripe Checkout |
 | `/status`, `/dashboard` | Operational metrics |
 | `/methodology`, `/research`, `/limitations`, `/trust`, `/reproducibility`, `/data` | Methods, evidence and data access |
 
@@ -56,6 +57,18 @@ PYTHON=../.venv/bin/python npm run test:e2e
 Playwright starts disposable backend/frontend servers. Stop your development
 servers first: ports 3000/8000 must be free. The configuration refuses builds
 whose API rewrite targets a public backend. No provider keys are required.
+
+## Optional paid accounts
+
+Copy `.env.example` to `.env.local` and set `NEXT_PUBLIC_SUPABASE_URL` and
+`NEXT_PUBLIC_SUPABASE_ANON_KEY`. Use only the public anon key in browser
+configuration; the backend keeps its service-role key server-side. Enable
+Google in Supabase Auth and add the deployment's `/account` callback URL to
+the allowed redirect URLs. The backend separately needs `STRIPE_SECRET_KEY`,
+`STRIPE_WEBHOOK_SECRET`, and `STRIPE_CREDIT_PACKS_JSON` for checkout. A new
+paid bracket requires enough credits for its conservative maximum quote at
+admission; individual fights still reserve and settle separately. Free and
+scripted matches do not require this configuration.
 
 ## Deploy to Vercel
 

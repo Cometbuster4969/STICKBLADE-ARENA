@@ -77,7 +77,11 @@ create table if not exists matches (
     ranking_eligible  boolean default true,
     cancelled         boolean default false,
     models_used_a     text,           -- JSON {model_id: turns}
-    models_used_b     text
+    models_used_b     text,
+    paid_calls_a      integer default 0,
+    paid_calls_b      integer default 0,
+    billing_usage_recorded boolean not null default false,
+    byok_requested    boolean not null default false
 );
 
 create table if not exists votes (
@@ -416,6 +420,458 @@ end$$;
 
 alter table matches add column if not exists usage_complete_a boolean default true;
 alter table matches add column if not exists usage_complete_b boolean default true;
+alter table matches add column if not exists paid_calls_a integer default 0;
+alter table matches add column if not exists paid_calls_b integer default 0;
+alter table matches add column if not exists billing_usage_recorded boolean not null default false;
+alter table matches add column if not exists byok_requested boolean not null default false;
+
+-- ============================================================================
+-- Private accounts, credits and Stripe payment ledger
+-- ============================================================================
+-- No auth.users foreign key is required: the backend derives a verified Supabase
+-- user ID from the access token and stores that opaque ID here.  Browser roles
+-- have RLS enabled with no policies; only the service role can use these RPCs.
+create table if not exists profiles (
+    id                   text primary key,
+    email                text,
+    google_email_verified boolean not null default false,
+    credits              integer not null default 0 check (credits >= 0),
+    created_at           timestamptz not null default now(),
+    updated_at           timestamptz not null default now()
+);
+
+create table if not exists credit_ledger (
+    id            bigint generated always as identity primary key,
+    user_id       text not null,
+    amount        integer not null,
+    kind          text not null,
+    match_id      text,
+    payment_id    text,
+    operation_key text not null unique,
+    created_at    timestamptz not null default now()
+);
+
+create table if not exists match_charges (
+    match_id        text primary key references matches(id) on delete cascade,
+    user_id         text not null,
+    model_a         text not null,
+    model_b         text not null,
+    cost_a          integer not null default 0 check (cost_a >= 0),
+    cost_b          integer not null default 0 check (cost_b >= 0),
+    reserved_cost   integer not null check (reserved_cost >= 0),
+    charged_cost    integer not null default 0 check (charged_cost >= 0),
+    status          text not null default 'reserved'
+                    check (status in ('reserved','settled','partial','refunded')),
+    request_hash    text not null,
+    idempotency_key text not null,
+    tournament_id   text references tournaments(id) on delete cascade,
+    allowed_paid_models jsonb not null default '[]'::jsonb,
+    byok            boolean not null default false,
+    created_at      timestamptz not null default now(),
+    updated_at      timestamptz not null default now(),
+    unique (user_id, idempotency_key)
+);
+
+-- Private, non-financial context for paid brackets.  Actual credit holds are
+-- still made by create_match_with_credits for each concrete fight.
+create table if not exists tournament_billing (
+    tournament_id   text primary key references tournaments(id) on delete cascade,
+    user_id         text not null,
+    email           text,
+    email_verified  boolean not null default false,
+    quote           jsonb not null default '{}'::jsonb,
+    request_hash    text not null,
+    idempotency_key text not null,
+    status          text not null default 'reserved',
+    created_at      timestamptz not null default now(),
+    updated_at      timestamptz not null default now(),
+    unique (user_id, idempotency_key)
+);
+
+create table if not exists payments (
+    id                  text primary key,
+    checkout_session_id text not null unique,
+    user_id             text not null,
+    pack_id             text not null,
+    amount_minor        integer not null check (amount_minor > 0),
+    currency            text not null,
+    credits             integer not null check (credits > 0),
+    status              text not null,
+    created_at          timestamptz not null default now()
+);
+
+alter table match_charges add column if not exists tournament_id text references tournaments(id) on delete cascade;
+alter table match_charges add column if not exists allowed_paid_models jsonb not null default '[]'::jsonb;
+alter table match_charges add column if not exists byok boolean not null default false;
+alter table tournament_billing add column if not exists email_verified boolean not null default false;
+
+create index if not exists idx_credit_ledger_user on credit_ledger(user_id, created_at desc);
+create index if not exists idx_match_charges_user on match_charges(user_id, created_at desc);
+create index if not exists idx_payments_user on payments(user_id, created_at desc);
+
+alter table profiles enable row level security;
+alter table credit_ledger enable row level security;
+alter table match_charges enable row level security;
+alter table payments enable row level security;
+alter table tournament_billing enable row level security;
+revoke all on table profiles, credit_ledger, match_charges, payments, tournament_billing from public;
+
+create or replace function ensure_profile(
+    p_user_id text, p_email text default null, p_verified boolean default false
+) returns jsonb language plpgsql security invoker set search_path = public, pg_temp as $$
+declare
+    v_profile profiles%rowtype;
+begin
+    if p_user_id is null or btrim(p_user_id) = '' then
+        raise exception 'invalid user id';
+    end if;
+    insert into profiles(id,email,google_email_verified)
+    values (p_user_id,p_email,coalesce(p_verified,false))
+    on conflict (id) do update set
+      email=coalesce(excluded.email,profiles.email),
+      google_email_verified=(profiles.google_email_verified
+                             or excluded.google_email_verified),
+      updated_at=now()
+    returning * into v_profile;
+    return to_jsonb(v_profile);
+end$$;
+
+create or replace function create_match_with_credits(
+    p_match jsonb, p_billing jsonb
+) returns jsonb language plpgsql security invoker set search_path = public, pg_temp as $$
+declare
+    v_mid text := p_match->>'id';
+    v_user text := p_billing->>'user_id';
+    v_cost_a integer := coalesce((p_billing->>'cost_a')::integer,0);
+    v_cost_b integer := coalesce((p_billing->>'cost_b')::integer,0);
+    v_reserved integer := coalesce((p_billing->>'reserved_cost')::integer,0);
+    v_request_hash text := p_billing->>'request_hash';
+    v_key text := p_billing->>'idempotency_key';
+    v_existing match_charges%rowtype;
+    v_balance integer;
+begin
+    if v_mid is null or v_user is null or v_request_hash is null or v_key is null
+       or v_cost_a < 0 or v_cost_b < 0
+       or v_reserved <= 0 or v_reserved <> v_cost_a + v_cost_b then
+        raise exception 'invalid_credit_quote';
+    end if;
+    if coalesce((p_billing->>'email_verified')::boolean,false) is not true then
+        raise exception 'authentication_required';
+    end if;
+    -- A missing-row SELECT ... FOR UPDATE does not close the insert race.
+    -- Serialize the idempotency key so concurrent retries return one match.
+    perform pg_advisory_xact_lock(hashtextextended(v_user||':'||v_key,0));
+
+    -- A retry with the same user/key returns the original match and never
+    -- reserves or queues another fight.  A different payload is a conflict.
+    select * into v_existing from match_charges
+     where user_id=v_user and idempotency_key=v_key for update;
+    if found then
+        if v_existing.request_hash <> v_request_hash then
+            raise exception 'idempotency_conflict';
+        end if;
+        return jsonb_build_object('match_id',v_existing.match_id,
+                                  'created',false,'charge',to_jsonb(v_existing));
+    end if;
+
+    perform ensure_profile(v_user,p_billing->>'email',
+                           coalesce((p_billing->>'email_verified')::boolean,false));
+    select credits into v_balance from profiles where id=v_user for update;
+    if v_balance is null or v_balance < v_reserved then
+        raise exception 'insufficient_credits';
+    end if;
+
+    -- Insert the match and all credit writes in this one transaction.  Any
+    -- duplicate ID, constraint failure or insufficient balance rolls back both.
+    insert into matches(
+        id,created,model_a,model_b,sharp,weapon,mode,arena,blindfolded,
+        status,blind,voted,flip,cancelled,benchmark_version,physics_version,
+        prompt_version,spec_fingerprint,seed,match_length,max_turns,
+        fallback_policy,ranking_eligible,byok_requested
+    ) values (
+        p_match->>'id',(p_match->>'created')::double precision,
+        p_match->>'model_a',p_match->>'model_b',p_match->>'sharp',p_match->>'weapon',
+        coalesce(p_match->>'mode','macro'),coalesce(p_match->>'arena','normal'),
+        coalesce((p_match->>'blindfolded')::boolean,false),'queued',
+        coalesce((p_match->>'blind')::boolean,true),
+        coalesce((p_match->>'voted')::boolean,false),
+        coalesce((p_match->>'flip')::boolean,false),
+        coalesce((p_match->>'cancelled')::boolean,false),
+        p_match->>'benchmark_version',p_match->>'physics_version',p_match->>'prompt_version',
+        p_match->>'spec_fingerprint',(p_match->>'seed')::integer,p_match->>'match_length',
+        (p_match->>'max_turns')::integer,p_match->>'fallback_policy',
+        coalesce((p_match->>'ranking_eligible')::boolean,true),
+        coalesce((p_match->>'byok_requested')::boolean,false)
+    );
+
+    update profiles set credits=credits-v_reserved,updated_at=now() where id=v_user;
+    insert into credit_ledger(user_id,amount,kind,match_id,operation_key)
+    values (v_user,-v_reserved,'reserve',v_mid,'reserve:'||v_mid);
+    insert into match_charges(
+        match_id,user_id,model_a,model_b,cost_a,cost_b,reserved_cost,charged_cost,
+        status,request_hash,idempotency_key,tournament_id,allowed_paid_models,byok
+    ) values (
+        v_mid,v_user,p_match->>'model_a',p_match->>'model_b',v_cost_a,v_cost_b,
+        v_reserved,0,'reserved',v_request_hash,v_key,p_billing->>'tournament_id',
+        coalesce(p_billing->'allowed_paid_models','[]'::jsonb),
+        coalesce((p_billing->>'byok')::boolean,false)
+    );
+    return jsonb_build_object('match_id',v_mid,'created',true,
+                              'credits_reserved',v_reserved,'balance',v_balance-v_reserved);
+end$$;
+
+create or replace function create_tournament_with_billing(
+    p_tournament jsonb, p_billing jsonb
+) returns jsonb language plpgsql security invoker set search_path = public, pg_temp as $$
+declare
+    v_tid text := p_tournament->>'id';
+    v_user text := p_billing->>'user_id';
+    v_hash text := p_billing->>'request_hash';
+    v_key text := p_billing->>'idempotency_key';
+    v_paid boolean;
+    v_balance integer;
+    v_required integer;
+    v_existing tournament_billing%rowtype;
+begin
+    if v_tid is null or v_hash is null or v_key is null
+       or p_billing->'quote' is null
+       or jsonb_typeof(p_billing->'quote') <> 'object'
+       or (p_billing->'quote'->>'platform_paid') is null then
+        raise exception 'invalid_tournament_billing';
+    end if;
+    v_paid := coalesce((p_billing->'quote'->>'platform_paid')::boolean,false);
+    if v_paid then
+        if v_user is null or btrim(v_user) = '' then
+            raise exception 'invalid_tournament_billing';
+        end if;
+        if coalesce((p_billing->>'email_verified')::boolean,false) is not true then
+            raise exception 'authentication_required';
+        end if;
+        perform pg_advisory_xact_lock(hashtextextended(v_user||':'||v_key,0));
+        select * into v_existing from tournament_billing
+         where user_id=v_user and idempotency_key=v_key for update;
+        if found then
+            if v_existing.request_hash <> v_hash then
+                raise exception 'idempotency_conflict';
+            end if;
+            return jsonb_build_object('tournament_id',v_existing.tournament_id,'created',false);
+        end if;
+        v_required := coalesce((p_billing->'quote'->>'total_credits')::integer,0);
+        if v_required <= 0 then
+            raise exception 'invalid_tournament_billing';
+        end if;
+        perform ensure_profile(v_user,p_billing->>'email',true);
+        select credits into v_balance from profiles where id=v_user for update;
+        if v_balance is null or v_balance < v_required then
+            raise exception 'insufficient_credits';
+        end if;
+    end if;
+    -- Free/scripted quotes deliberately create no private billing row. They
+    -- follow the same anonymous tournament path as the HTTP endpoint.
+    insert into tournaments(
+        id,created,name,size,weapon,sharp,arena,mode,status,current_round,models
+    ) values (
+        v_tid,(p_tournament->>'created')::double precision,p_tournament->>'name',
+        (p_tournament->>'size')::integer,p_tournament->>'weapon',p_tournament->>'sharp',
+        coalesce(p_tournament->>'arena','normal'),coalesce(p_tournament->>'mode','macro'),
+        'queued',0,p_tournament->>'models'
+    );
+    if v_paid then
+        perform ensure_profile(v_user,p_billing->>'email',true);
+        insert into tournament_billing(
+            tournament_id,user_id,email,email_verified,quote,request_hash,idempotency_key
+        ) values (
+            v_tid,v_user,p_billing->>'email',true,
+            p_billing->'quote',v_hash,v_key
+        );
+    end if;
+    return jsonb_build_object('tournament_id',v_tid,'created',true);
+end$$;
+
+create or replace function settle_match_charge(
+    p_match_id text, p_charged_cost integer
+) returns jsonb language plpgsql security invoker set search_path = public, pg_temp as $$
+declare
+    v_charge match_charges%rowtype;
+    v_reserved integer;
+    v_charged integer;
+    v_refund integer;
+    v_status text;
+    v_balance integer;
+begin
+    select * into v_charge from match_charges where match_id=p_match_id for update;
+    if not found then
+        return jsonb_build_object('match_id',p_match_id,'charged_cost',0,'no_charge',true);
+    end if;
+    if v_charge.status in ('settled','partial','refunded') then
+        select credits into v_balance from profiles where id=v_charge.user_id;
+        return jsonb_build_object('match_id',p_match_id,
+            'charged_cost',v_charge.charged_cost,
+            'refunded_cost',v_charge.reserved_cost-v_charge.charged_cost,
+            'status',v_charge.status,'duplicate',true,'balance',v_balance);
+    end if;
+    v_reserved := v_charge.reserved_cost;
+    v_charged := greatest(0,least(coalesce(p_charged_cost,0),v_reserved));
+    v_refund := v_reserved-v_charged;
+    if v_refund > 0 then
+        update profiles set credits=credits+v_refund,updated_at=now()
+         where id=v_charge.user_id;
+        insert into credit_ledger(user_id,amount,kind,match_id,operation_key)
+        values (v_charge.user_id,v_refund,'refund',p_match_id,'refund:'||p_match_id);
+    end if;
+    v_status := case when v_charged=v_reserved then 'settled'
+                     when v_charged=0 then 'refunded' else 'partial' end;
+    update match_charges set charged_cost=v_charged,status=v_status,updated_at=now()
+     where match_id=p_match_id;
+    select credits into v_balance from profiles where id=v_charge.user_id;
+    return jsonb_build_object('match_id',p_match_id,'charged_cost',v_charged,
+                              'refunded_cost',v_refund,'status',v_status,'balance',v_balance);
+end$$;
+
+create or replace function cancel_match(
+    p_match_id text
+) returns boolean language plpgsql security invoker set search_path = public, pg_temp as $$
+declare
+    v_status text;
+begin
+    select status into v_status from matches where id=p_match_id for update;
+    if not found or v_status not in ('queued','running') then
+        return false;
+    end if;
+    update matches set cancelled=true,status='error',error='cancelled by user'
+     where id=p_match_id;
+    if v_status='queued' then
+        perform settle_match_charge(p_match_id,0);
+    end if;
+    return true;
+end$$;
+
+create or replace function abort_tournament_billing(
+    p_tournament_id text
+) returns jsonb language plpgsql security invoker set search_path = public, pg_temp as $$
+declare
+    v_charge match_charges%rowtype;
+    v_match matches%rowtype;
+    v_refunded integer := 0;
+    v_charged integer;
+begin
+    for v_charge in
+        select mc.* from match_charges mc
+        join matches m on m.id=mc.match_id
+        where mc.tournament_id=p_tournament_id and mc.status='reserved'
+          and m.status in ('queued','error')
+        for update of mc, m
+    loop
+        select * into v_match from matches where id=v_charge.match_id;
+        v_charged := 0;
+        if v_match.status <> 'queued' then
+            if not coalesce(v_match.billing_usage_recorded,false) then
+                -- No durable usage evidence: never turn a possibly spent
+                -- provider call into a free tournament fight.
+                v_charged := v_charge.reserved_cost;
+            else
+                if coalesce(v_match.flip,false) then
+                    if coalesce(v_match.paid_calls_b,0) > 0 then
+                        v_charged := v_charged + v_charge.cost_a;
+                    end if;
+                    if coalesce(v_match.paid_calls_a,0) > 0 then
+                        v_charged := v_charged + v_charge.cost_b;
+                    end if;
+                else
+                    if coalesce(v_match.paid_calls_a,0) > 0 then
+                        v_charged := v_charged + v_charge.cost_a;
+                    end if;
+                    if coalesce(v_match.paid_calls_b,0) > 0 then
+                        v_charged := v_charged + v_charge.cost_b;
+                    end if;
+                end if;
+            end if;
+        end if;
+        perform settle_match_charge(v_charge.match_id,v_charged);
+        v_refunded := v_refunded + greatest(0,v_charge.reserved_cost-v_charged);
+    end loop;
+    update tournament_billing set status='aborted',updated_at=now()
+     where tournament_id=p_tournament_id;
+    return jsonb_build_object('tournament_id',p_tournament_id,
+                              'refunded_cost',v_refunded);
+end$$;
+
+create or replace function record_credit_purchase(
+    p_user_id text, p_event_id text, p_checkout_session_id text, p_pack_id text,
+    p_amount_minor integer, p_currency text, p_credits integer
+) returns jsonb language plpgsql security invoker set search_path = public, pg_temp as $$
+declare
+    v_payment payments%rowtype;
+    v_balance integer;
+    v_count integer;
+begin
+    if p_user_id is null or p_event_id is null or p_checkout_session_id is null
+       or p_pack_id is null or p_currency is null
+       or p_credits <= 0 or p_amount_minor <= 0 then
+        raise exception 'invalid_credit_purchase';
+    end if;
+    -- Serialize both identities.  The session lock handles repeated Stripe
+    -- events for one purchase; the event lock also closes the race where two
+    -- different sessions try to reuse one event ID concurrently.
+    perform pg_advisory_xact_lock(hashtextextended('session:'||p_checkout_session_id,0));
+    perform pg_advisory_xact_lock(hashtextextended('event:'||p_event_id,0));
+    select count(*) into v_count from payments
+     where checkout_session_id=p_checkout_session_id or id=p_event_id;
+    if v_count > 1 then
+        raise exception 'payment_conflict';
+    end if;
+    select * into v_payment from payments
+     where checkout_session_id=p_checkout_session_id or id=p_event_id
+     limit 1;
+    if found then
+        -- completed and async_payment_succeeded can have different event IDs
+        -- for one Checkout session.  The session is the purchase identity;
+        -- a different session or changed financial payload is a conflict.
+        if v_payment.checkout_session_id <> p_checkout_session_id then
+            raise exception 'payment_conflict';
+        end if;
+        if v_payment.user_id <> p_user_id or v_payment.pack_id <> p_pack_id
+           or v_payment.amount_minor <> p_amount_minor
+           or lower(v_payment.currency) <> lower(p_currency)
+           or v_payment.credits <> p_credits then
+            raise exception 'payment_conflict';
+        end if;
+        select credits into v_balance from profiles where id=p_user_id;
+        return jsonb_build_object('credits_granted',0,'duplicate',true,'balance',v_balance);
+    end if;
+    insert into profiles(id) values (p_user_id) on conflict (id) do nothing;
+    update profiles set credits=credits+p_credits,updated_at=now() where id=p_user_id;
+    if not found then raise exception 'profile_missing'; end if;
+    insert into payments(id,checkout_session_id,user_id,pack_id,amount_minor,currency,credits,status)
+    values (p_event_id,p_checkout_session_id,p_user_id,p_pack_id,p_amount_minor,
+            lower(p_currency),p_credits,'paid');
+    insert into credit_ledger(user_id,amount,kind,payment_id,operation_key)
+    values (p_user_id,p_credits,'purchase',p_event_id,'purchase:'||p_event_id);
+    select credits into v_balance from profiles where id=p_user_id;
+    return jsonb_build_object('credits_granted',p_credits,'duplicate',false,'balance',v_balance);
+end$$;
+
+-- Functions default to executable by PUBLIC in Postgres.  Revoke that default;
+-- Supabase's service role is the only role granted execution below.
+revoke all on function ensure_profile(text,text,boolean) from public;
+revoke all on function create_match_with_credits(jsonb,jsonb) from public;
+revoke all on function create_tournament_with_billing(jsonb,jsonb) from public;
+revoke all on function settle_match_charge(text,integer) from public;
+revoke all on function abort_tournament_billing(text) from public;
+revoke all on function cancel_match(text) from public;
+revoke all on function record_credit_purchase(text,text,text,text,integer,text,integer) from public;
+do $$ begin
+    if exists(select 1 from pg_roles where rolname='service_role') then
+        grant all on table profiles,credit_ledger,match_charges,payments,tournament_billing to service_role;
+        grant execute on function ensure_profile(text,text,boolean) to service_role;
+        grant execute on function create_match_with_credits(jsonb,jsonb) to service_role;
+        grant execute on function create_tournament_with_billing(jsonb,jsonb) to service_role;
+        grant execute on function settle_match_charge(text,integer) to service_role;
+        grant execute on function abort_tournament_billing(text) to service_role;
+        grant execute on function cancel_match(text) to service_role;
+        grant execute on function record_credit_purchase(text,text,text,text,integer,text,integer) to service_role;
+    end if;
+end$$;
 
 COMMIT;
 -- Refresh PostgREST's function/column signature cache after migration.

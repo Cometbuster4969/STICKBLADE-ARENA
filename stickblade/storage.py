@@ -11,6 +11,8 @@ import threading
 import time
 import uuid
 
+from billing import BillingError, InsufficientCredits
+
 K_FACTOR = 32
 START_ELO = 1000.0
 
@@ -113,7 +115,14 @@ class LocalStorage:
                 -- these denormalised copies power the public dashboard
                 -- without re-reading multi-MB replay blobs.
                 models_used_a     TEXT,      -- JSON {model_id: turns}
-                models_used_b     TEXT
+                models_used_b     TEXT,
+                paid_calls_a      INTEGER DEFAULT 0,
+                paid_calls_b      INTEGER DEFAULT 0,
+                billing_usage_recorded INTEGER NOT NULL DEFAULT 0,
+                -- Non-secret routing metadata: a BYOK-only paid match has no
+                -- match_charges row, but must not silently use the server key
+                -- after a restart when the user's key is no longer in memory.
+                byok_requested    INTEGER NOT NULL DEFAULT 0
             );
             CREATE TABLE IF NOT EXISTS votes (
                 id TEXT PRIMARY KEY,
@@ -171,6 +180,71 @@ class LocalStorage:
                 winner_model  TEXT,               -- model id of winner (NULL while pending)
                 UNIQUE (tournament_id, round, slot)
             );
+
+            -- Private billing state.  These tables are never exposed by the
+            -- public match/export APIs.  Credits are integer units; money is
+            -- stored only on payment rows in minor currency units.
+            CREATE TABLE IF NOT EXISTS profiles (
+                id                   TEXT PRIMARY KEY,
+                email                TEXT,
+                google_email_verified INTEGER NOT NULL DEFAULT 0,
+                credits              INTEGER NOT NULL DEFAULT 0 CHECK(credits >= 0),
+                created_at           TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at           TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
+            CREATE TABLE IF NOT EXISTS credit_ledger (
+                id              INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id         TEXT NOT NULL,
+                amount          INTEGER NOT NULL,
+                kind            TEXT NOT NULL,
+                match_id        TEXT,
+                payment_id      TEXT,
+                operation_key   TEXT NOT NULL UNIQUE,
+                created_at      TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
+            CREATE TABLE IF NOT EXISTS match_charges (
+                match_id        TEXT PRIMARY KEY,
+                user_id         TEXT NOT NULL,
+                model_a         TEXT NOT NULL,
+                model_b         TEXT NOT NULL,
+                cost_a          INTEGER NOT NULL DEFAULT 0,
+                cost_b          INTEGER NOT NULL DEFAULT 0,
+                reserved_cost   INTEGER NOT NULL CHECK(reserved_cost >= 0),
+                charged_cost    INTEGER NOT NULL DEFAULT 0,
+                status          TEXT NOT NULL DEFAULT 'reserved',
+                request_hash    TEXT NOT NULL,
+                idempotency_key TEXT NOT NULL,
+                tournament_id   TEXT,
+                allowed_paid_models TEXT NOT NULL DEFAULT '[]',
+                byok            INTEGER NOT NULL DEFAULT 0,
+                created_at      TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at      TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE(user_id, idempotency_key)
+            );
+            CREATE TABLE IF NOT EXISTS tournament_billing (
+                tournament_id   TEXT PRIMARY KEY,
+                user_id         TEXT NOT NULL,
+                email           TEXT,
+                email_verified  INTEGER NOT NULL DEFAULT 0,
+                quote           TEXT NOT NULL,
+                request_hash    TEXT NOT NULL,
+                idempotency_key TEXT NOT NULL,
+                status          TEXT NOT NULL DEFAULT 'reserved',
+                created_at      TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at      TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE(user_id, idempotency_key)
+            );
+            CREATE TABLE IF NOT EXISTS payments (
+                id                  TEXT PRIMARY KEY,
+                checkout_session_id TEXT NOT NULL UNIQUE,
+                user_id             TEXT NOT NULL,
+                pack_id             TEXT NOT NULL,
+                amount_minor        INTEGER NOT NULL,
+                currency            TEXT NOT NULL,
+                credits             INTEGER NOT NULL,
+                status              TEXT NOT NULL,
+                created_at          TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
             """)
             # ------ idempotent migrations (so existing DBs pick up new cols)
             for ddl in [
@@ -224,6 +298,11 @@ class LocalStorage:
                 "ALTER TABLE votes ADD COLUMN confidence     INTEGER",
                 # ---- §6 expert-evaluator track ----
                 "ALTER TABLE votes ADD COLUMN voter_tier     TEXT DEFAULT 'casual'",
+                # ---- paid tournament/private billing metadata ----
+                "ALTER TABLE match_charges ADD COLUMN tournament_id TEXT",
+                "ALTER TABLE match_charges ADD COLUMN allowed_paid_models TEXT NOT NULL DEFAULT '[]'",
+                "ALTER TABLE match_charges ADD COLUMN byok INTEGER NOT NULL DEFAULT 0",
+                "ALTER TABLE tournament_billing ADD COLUMN email_verified INTEGER NOT NULL DEFAULT 0",
                 # ---- §33 cost accounting (provider-reported tokens) ----
                 "ALTER TABLE matches ADD COLUMN prompt_tokens_a     INTEGER DEFAULT 0",
                 "ALTER TABLE matches ADD COLUMN completion_tokens_a INTEGER DEFAULT 0",
@@ -231,6 +310,10 @@ class LocalStorage:
                 "ALTER TABLE matches ADD COLUMN completion_tokens_b INTEGER DEFAULT 0",
                 "ALTER TABLE matches ADD COLUMN api_calls_a         INTEGER DEFAULT 0",
                 "ALTER TABLE matches ADD COLUMN api_calls_b         INTEGER DEFAULT 0",
+                "ALTER TABLE matches ADD COLUMN paid_calls_a        INTEGER DEFAULT 0",
+                "ALTER TABLE matches ADD COLUMN paid_calls_b        INTEGER DEFAULT 0",
+                "ALTER TABLE matches ADD COLUMN billing_usage_recorded INTEGER NOT NULL DEFAULT 0",
+                "ALTER TABLE matches ADD COLUMN byok_requested INTEGER NOT NULL DEFAULT 0",
             ]:
                 try:
                     c.execute(ddl)
@@ -320,48 +403,247 @@ class LocalStorage:
     def create_match(self, model_a, model_b, sharp, blind=True, weapon="sword",
                      mode="macro", arena="normal", blindfolded=False,
                      seed=None, match_length="full", max_turns=None,
-                     fallback_policy="strict"):
-        """Insert a new match. mode/arena/blindfolded default to the
-        historic defaults (macro control, normal arena, not blindfolded)
-        so any caller that hasn't been updated behaves exactly as before.
-        New callers pass explicit values so votes route to the correct
-        elo cell.
+                     fallback_policy="strict", match_id=None, billing=None,
+                     return_info=False, byok_requested=False):
+        """Insert a match, optionally reserving credits atomically.
 
-        benchmark spec v1.0: the provenance knobs (seed, match_length,
-        fallback_policy) are recorded at CREATION time, not at finish —
-        a match that dies mid-flight still leaves an auditable record of
-        what it was supposed to be.
+        Existing callers keep the original string return value.  The HTTP
+        paid-match path uses ``return_info=True`` to distinguish a new match
+        from an idempotent retry and to avoid queueing the same match twice.
         """
         from benchmark import (max_turns_for, FALLBACK_POLICIES,
                                DEFAULT_FALLBACK_POLICY, MATCH_LENGTHS,
                                DEFAULT_MATCH_LENGTH, BENCHMARK_VERSION,
                                PHYSICS_VERSION, SPEC_FINGERPRINT)
         from brains import PROMPT_VERSION
-        mid = uuid.uuid4().hex[:12]
+        mid = match_id or uuid.uuid4().hex[:12]
+        if billing is not None:
+            # The match row, not a caller-supplied billing copy, is the source
+            # of truth for the two charged model IDs.
+            billing = {**billing, "model_a": model_a, "model_b": model_b}
         ml = (match_length or DEFAULT_MATCH_LENGTH).lower()
         if ml not in MATCH_LENGTHS:
             ml = DEFAULT_MATCH_LENGTH
         pol = fallback_policy if fallback_policy in FALLBACK_POLICIES \
             else DEFAULT_FALLBACK_POLICY
-        # A demo-policy or strict-policy match starts ineligible only once
-        # we know whether a fallback happened; demo is ineligible up front.
         eligible = 0 if pol == "demo" else 1
         with self._lock, self._conn() as c:
+            if billing is not None:
+                # Serialize balance check + deduction across independent
+                # storage instances/processes, not just this object's lock.
+                c.execute("BEGIN IMMEDIATE")
+                existing = self._existing_match_charge(c, billing)
+                if existing is not None:
+                    if return_info:
+                        return {"match_id": existing["match_id"],
+                                "created": False, "charge": dict(existing)}
+                    return existing["match_id"]
             c.execute(
                 "INSERT INTO matches (id, created, model_a, model_b, sharp,"
                 " weapon, mode, arena, blindfolded, status, blind,"
                 " benchmark_version, physics_version, prompt_version,"
                 " spec_fingerprint, seed, match_length, max_turns,"
-                " fallback_policy, ranking_eligible)"
-                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                " fallback_policy, ranking_eligible, byok_requested)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (mid, time.time(), model_a, model_b, ",".join(sharp),
                  weapon, mode, arena, int(bool(blindfolded)),
                  "queued", int(blind),
                  BENCHMARK_VERSION, PHYSICS_VERSION, str(PROMPT_VERSION),
                  SPEC_FINGERPRINT, seed, ml,
                  int(max_turns) if max_turns else max_turns_for(ml),
-                 pol, eligible))
+                 pol, eligible, int(bool(byok_requested))))
+            if billing is not None:
+                # Insert the parent row first so this also works when SQLite
+                # foreign-key enforcement is enabled.  The charge, balance
+                # deduction and ledger entry remain in the same transaction.
+                self._reserve_match_credits(c, mid, billing)
+        if return_info:
+            return {"match_id": mid, "created": True}
         return mid
+
+    @staticmethod
+    def _ensure_profile_conn(c, user_id: str, email: str | None = None,
+                             verified: bool = False):
+        c.execute(
+            "INSERT INTO profiles(id,email,google_email_verified) VALUES(?,?,?) "
+            "ON CONFLICT(id) DO UPDATE SET "
+            "email=COALESCE(excluded.email,profiles.email), "
+            "google_email_verified=MAX(profiles.google_email_verified,"
+            "excluded.google_email_verified), "
+            "updated_at=CURRENT_TIMESTAMP",
+            (user_id, email, int(bool(verified))))
+
+    def ensure_profile(self, user_id: str, email: str | None = None,
+                       verified: bool = False) -> dict:
+        with self._lock, self._conn() as c:
+            self._ensure_profile_conn(c, user_id, email, verified)
+            row = c.execute("SELECT * FROM profiles WHERE id=?", (user_id,)).fetchone()
+            return dict(row)
+
+    def get_credit_balance(self, user_id: str) -> int:
+        with self._conn() as c:
+            row = c.execute("SELECT credits FROM profiles WHERE id=?",
+                            (user_id,)).fetchone()
+            return int(row["credits"]) if row else 0
+
+    @staticmethod
+    def _existing_match_charge(c, billing: dict):
+        row = c.execute(
+            "SELECT * FROM match_charges WHERE user_id=? AND idempotency_key=?",
+            (billing["user_id"], billing["idempotency_key"])).fetchone()
+        if row is not None and row["request_hash"] != billing["request_hash"]:
+            raise BillingError("idempotency key was used for a different match",
+                               409, "idempotency_conflict")
+        return row
+
+    def _reserve_match_credits(self, c, mid: str, billing: dict):
+        values = [billing.get("cost_a", 0), billing.get("cost_b", 0),
+                  billing.get("reserved_cost")]
+        if any(isinstance(v, bool) or not isinstance(v, int) for v in values):
+            raise BillingError("invalid paid-match credit quote", 400,
+                               "invalid_credit_quote")
+        cost_a, cost_b, reserved = values
+        if (cost_a < 0 or cost_b < 0 or reserved <= 0
+                or reserved != cost_a + cost_b
+                or not billing.get("user_id") or not billing.get("idempotency_key")
+                or not billing.get("request_hash")):
+            raise BillingError("invalid paid-match credit quote", 400,
+                               "invalid_credit_quote")
+        if not billing.get("email_verified"):
+            raise BillingError("paid match requires a verified Google identity",
+                               401, "authentication_required")
+        self._ensure_profile_conn(c, billing["user_id"], billing.get("email"),
+                                  True)
+        row = c.execute("SELECT credits FROM profiles WHERE id=?",
+                        (billing["user_id"],)).fetchone()
+        if row is None or int(row["credits"]) < reserved:
+            raise InsufficientCredits()
+        c.execute("UPDATE profiles SET credits=credits-?, updated_at=CURRENT_TIMESTAMP "
+                  "WHERE id=?", (reserved, billing["user_id"]))
+        c.execute(
+            "INSERT INTO credit_ledger(user_id,amount,kind,match_id,operation_key) "
+            "VALUES(?,?,?,?,?)",
+            (billing["user_id"], -reserved, "reserve", mid, f"reserve:{mid}"))
+        c.execute(
+            "INSERT INTO match_charges(match_id,user_id,model_a,model_b,cost_a,cost_b,"
+            "reserved_cost,charged_cost,status,request_hash,idempotency_key,"
+            "tournament_id,allowed_paid_models,byok) "
+            "VALUES(?,?,?,?,?,?,?,0, 'reserved',?,?,?,?,?)",
+            (mid, billing["user_id"], billing["model_a"], billing["model_b"],
+             cost_a, cost_b, reserved, billing["request_hash"],
+             billing["idempotency_key"], billing.get("tournament_id"),
+             json.dumps(list(billing.get("allowed_paid_models") or [])),
+             int(bool(billing.get("byok")))))
+
+    def get_match_charge(self, mid: str) -> dict | None:
+        with self._conn() as c:
+            row = c.execute("SELECT * FROM match_charges WHERE match_id=?",
+                            (mid,)).fetchone()
+            return dict(row) if row else None
+
+    @staticmethod
+    def _settle_match_charge_conn(c, mid: str, charged_cost: int) -> dict:
+        """Settlement on an already-locked transaction connection."""
+        row = c.execute("SELECT * FROM match_charges WHERE match_id=?",
+                        (mid,)).fetchone()
+        if row is None:
+            return {"match_id": mid, "charged_cost": 0, "no_charge": True}
+        charge = dict(row)
+        if charge["status"] in ("settled", "partial", "refunded"):
+            profile = c.execute("SELECT credits FROM profiles WHERE id=?",
+                                (charge["user_id"],)).fetchone()
+            balance = int(profile["credits"]) if profile else 0
+            return {"match_id": mid, "charged_cost": charge["charged_cost"],
+                    "refunded_cost": charge["reserved_cost"] - charge["charged_cost"],
+                    "status": charge["status"], "duplicate": True,
+                    "balance": balance}
+        reserved = int(charge["reserved_cost"])
+        charged = max(0, min(int(charged_cost), reserved))
+        refund = reserved - charged
+        if refund:
+            c.execute("UPDATE profiles SET credits=credits+?, updated_at=CURRENT_TIMESTAMP "
+                      "WHERE id=?", (refund, charge["user_id"]))
+            c.execute(
+                "INSERT INTO credit_ledger(user_id,amount,kind,match_id,operation_key) "
+                "VALUES(?,?,?,?,?)",
+                (charge["user_id"], refund, "refund", mid, f"refund:{mid}"))
+        status = "settled" if charged == reserved else ("refunded" if charged == 0 else "partial")
+        c.execute(
+            "UPDATE match_charges SET charged_cost=?, status=?, updated_at=CURRENT_TIMESTAMP "
+            "WHERE match_id=?", (charged, status, mid))
+        profile = c.execute("SELECT credits FROM profiles WHERE id=?",
+                            (charge["user_id"],)).fetchone()
+        balance = int(profile["credits"]) if profile else 0
+        return {"match_id": mid, "charged_cost": charged,
+                "refunded_cost": refund, "status": status,
+                "balance": balance}
+
+    def settle_match_charge(self, mid: str, charged_cost: int) -> dict:
+        """Idempotently settle a reservation and refund any unused amount."""
+        with self._lock, self._conn() as c:
+            c.execute("BEGIN IMMEDIATE")
+            return self._settle_match_charge_conn(c, mid, charged_cost)
+
+    def record_credit_purchase(self, user_id: str, event_id: str,
+                               checkout_session_id: str, pack_id: str,
+                               amount_minor: int, currency: str,
+                               credits: int) -> dict:
+        """Grant purchased credits exactly once, including concurrent retries."""
+        if not user_id or not event_id or not checkout_session_id \
+                or int(credits) <= 0 or int(amount_minor) <= 0:
+            raise BillingError("invalid credit purchase", 400,
+                               "invalid_credit_purchase")
+        with self._lock, self._conn() as c:
+            c.execute("BEGIN IMMEDIATE")
+            rows = c.execute(
+                "SELECT * FROM payments WHERE id=? OR checkout_session_id=? "
+                "ORDER BY id LIMIT 2", (event_id, checkout_session_id)).fetchall()
+            if len(rows) > 1:
+                raise BillingError("conflicting payment event", 409,
+                                   "payment_conflict")
+            existing = rows[0] if rows else None
+            if existing is not None:
+                # Stripe may emit checkout.session.completed and then
+                # checkout.session.async_payment_succeeded with different
+                # event IDs for the same Checkout session.  They are one
+                # purchase, not a conflict or a second grant.  A reused event
+                # ID with a different session, or changed amount/pack/user,
+                # is still a conflict.
+                same_checkout = existing["checkout_session_id"] == checkout_session_id
+                if not same_checkout:
+                    raise BillingError("conflicting payment event", 409,
+                                       "payment_conflict")
+                # Compare the financial payload even when the event ID changed.
+                if not (existing["user_id"] == user_id
+                        and existing["pack_id"] == pack_id
+                        and int(existing["amount_minor"]) == int(amount_minor)
+                        and existing["currency"].lower() == currency.lower()
+                        and int(existing["credits"]) == int(credits)):
+                    raise BillingError("conflicting payment event", 409,
+                                       "payment_conflict")
+                # A repeated session/event is a duplicate, never a second
+                # grant.  Read the balance on this same transaction connection.
+                profile = c.execute("SELECT credits FROM profiles WHERE id=?",
+                                    (user_id,)).fetchone()
+                balance = int(profile["credits"]) if profile else 0
+                return {"credits_granted": 0, "duplicate": True,
+                        "balance": balance}
+            self._ensure_profile_conn(c, user_id)
+            c.execute("UPDATE profiles SET credits=credits+?, updated_at=CURRENT_TIMESTAMP "
+                      "WHERE id=?", (credits, user_id))
+            c.execute(
+                "INSERT INTO payments(id,checkout_session_id,user_id,pack_id,amount_minor,"
+                "currency,credits,status) VALUES(?,?,?,?,?,?,?, 'paid')",
+                (event_id, checkout_session_id, user_id, pack_id, amount_minor,
+                 currency, credits))
+            c.execute(
+                "INSERT INTO credit_ledger(user_id,amount,kind,payment_id,operation_key) "
+                "VALUES(?,?,?,?,?)",
+                (user_id, credits, "purchase", event_id, f"purchase:{event_id}"))
+            balance = c.execute("SELECT credits FROM profiles WHERE id=?",
+                                (user_id,)).fetchone()["credits"]
+            return {"credits_granted": int(credits), "duplicate": False,
+                    "balance": int(balance)}
 
     def cancel_match(self, mid):
         """User-initiated cancel (action-plan §13).
@@ -371,11 +653,22 @@ class LocalStorage:
         match is immutable (its result is published data).
         """
         with self._lock, self._conn() as c:
-            cur = c.execute(
+            c.execute("BEGIN IMMEDIATE")
+            row = c.execute("SELECT status FROM matches WHERE id=?", (mid,)).fetchone()
+            if row is None or row["status"] not in ("queued", "running"):
+                return False
+            c.execute(
                 "UPDATE matches SET cancelled=1, status='error',"
-                " error='cancelled by user'"
-                " WHERE id=? AND status IN ('queued','running')", (mid,))
-            return cur.rowcount > 0
+                " error='cancelled by user' WHERE id=?", (mid,))
+            if row["status"] == "queued":
+                # No worker can make a provider call after this queued row is
+                # cancelled; return the whole hold in the same transaction.
+                charge = c.execute("SELECT match_id FROM match_charges"
+                                   " WHERE match_id=? AND status='reserved'",
+                                   (mid,)).fetchone()
+                if charge:
+                    self._settle_match_charge_conn(c, mid, 0)
+            return True
 
     def is_cancelled(self, mid):
         with self._conn() as c:
@@ -402,7 +695,8 @@ class LocalStorage:
                 " ranking_eligible=?, models_used_a=?, models_used_b=?,"
                 " prompt_tokens_a=?, completion_tokens_a=?,"
                 " prompt_tokens_b=?, completion_tokens_b=?,"
-                " api_calls_a=?, api_calls_b=?, usage_complete_a=?, usage_complete_b=?"
+                " api_calls_a=?, api_calls_b=?, usage_complete_a=?, usage_complete_b=?,"
+                " paid_calls_a=?, paid_calls_b=?, billing_usage_recorded=1"
                 " WHERE id=?",
                 (prov.get("model_used_a"), prov.get("model_used_b"),
                  prov.get("provider_used_a"), prov.get("provider_used_b"),
@@ -423,6 +717,8 @@ class LocalStorage:
                  int(prov.get("api_calls_b") or 0),
                  int(bool(prov.get("usage_complete_a",True))),
                  int(bool(prov.get("usage_complete_b",True))),
+                 int(prov.get("paid_calls_a") or 0),
+                 int(prov.get("paid_calls_b") or 0),
                  mid))
 
     def metrics_snapshot(self):
@@ -493,12 +789,82 @@ class LocalStorage:
                       (status, error, mid))
 
     def cleanup_stale_matches(self, error_msg="Server restarted while match was in progress"):
-        """Clean up matches that were left in 'queued' or 'running' state across server restarts."""
+        """Fail stale rows/tournaments and settle every reserved hold safely.
+
+        A queued row had no worker/provider call and is refunded.  A running
+        or error row with recorded usage is settled from that usage; without
+        a usage marker it conservatively consumes the reservation.  In
+        particular, an errored tournament fight is never refunded merely
+        because its final status is ``error`` — it may already have spent
+        provider calls before the process died.
+        """
         with self._lock, self._conn() as c:
-            c.execute(
-                "UPDATE matches SET status='error', error=? "
-                "WHERE status IN ('queued', 'running')",
-                (error_msg,))
+            c.execute("BEGIN IMMEDIATE")
+
+            def charged_for(charge, row):
+                if row["status"] == "queued":
+                    return 0
+                if not row["billing_usage_recorded"]:
+                    return int(charge["reserved_cost"])
+                charged = 0
+                for slot in ("a", "b"):
+                    prov_side = slot
+                    if row["flip"]:
+                        prov_side = "b" if slot == "a" else "a"
+                    if int(row[f"paid_calls_{prov_side}"] or 0) > 0:
+                        charged += int(charge[f"cost_{slot}"] or 0)
+                return charged
+
+            rows = c.execute(
+                "SELECT * FROM matches WHERE status IN ('queued','running') "
+                "OR id IN (SELECT match_id FROM match_charges WHERE status='reserved')"
+            ).fetchall()
+            # A bracket can be interrupted before its first fight gets a
+            # charge row. Include those tournaments too, not just tournaments
+            # discoverable through match_charges.
+            tournament_ids = {
+                row["id"] for row in c.execute(
+                    "SELECT id FROM tournaments WHERE status IN ('queued','running')"
+                ).fetchall()
+            }
+            for row in rows:
+                mid = row["id"]
+                stale = row["status"] in ("queued", "running")
+                if stale:
+                    c.execute(
+                        "UPDATE matches SET status='error', error=? WHERE id=?",
+                        (error_msg, mid))
+                charge = c.execute(
+                    "SELECT * FROM match_charges WHERE match_id=? AND status='reserved'",
+                    (mid,)).fetchone()
+                if charge is not None:
+                    self._settle_match_charge_conn(
+                        c, mid, charged_for(charge, row))
+            for tid in tournament_ids:
+                # The interrupted bracket cannot continue in this process.
+                c.execute("UPDATE tournaments SET status='error', error=? WHERE id=?",
+                          (error_msg, tid))
+                # Usually the loop above has already settled every hold. Keep
+                # a defensive pass for rows inserted by an interrupted writer;
+                # error rows use recorded usage or fail closed, never blanket
+                # refunds.
+                pending = c.execute(
+                    "SELECT mc.match_id FROM match_charges mc "
+                    "JOIN matches m ON m.id=mc.match_id "
+                    "WHERE mc.tournament_id=? AND mc.status='reserved' "
+                    "AND m.status IN ('queued','error')", (tid,)).fetchall()
+                for match_row in pending:
+                    match = c.execute(
+                        "SELECT * FROM matches WHERE id=?",
+                        (match_row["match_id"],)).fetchone()
+                    charge = c.execute(
+                        "SELECT * FROM match_charges WHERE match_id=?",
+                        (match_row["match_id"],)).fetchone()
+                    if match is not None and charge is not None:
+                        self._settle_match_charge_conn(
+                            c, match_row["match_id"], charged_for(charge, match))
+                c.execute("UPDATE tournament_billing SET status='aborted',"
+                          " updated_at=CURRENT_TIMESTAMP WHERE tournament_id=?", (tid,))
 
     def finish_match(self, mid, winner_side, method, turns, replay,
                      commentary=None, provenance=None):
@@ -818,9 +1184,55 @@ class LocalStorage:
     # ============================================================
     # Tournaments
     # ============================================================
-    def create_tournament(self, name, models, weapon, sharp, arena, mode):
+    def create_tournament(self, name, models, weapon, sharp, arena, mode,
+                          billing=None, return_info=False):
+        """Create a bracket, optionally binding its private paid-account context.
+
+        Credit is *not* deducted here.  A new paid bracket must have enough
+        balance for its conservative whole-bracket quote, preventing an
+        avoidable mid-bracket stall.  Each actual fight is still reserved by
+        the worker through ``create_match(... billing=...)`` immediately before
+        its brain is constructed, so concurrent spending cannot overdraw the
+        account.  The billing row preserves verified identity and the original
+        roster quote after a process restart.
+        """
         tid = uuid.uuid4().hex[:12]
+        if billing is not None:
+            paid = bool((billing.get("quote") or {}).get("platform_paid"))
+            if paid and not billing.get("email_verified"):
+                raise BillingError("paid tournament requires a verified Google identity",
+                                   401, "authentication_required")
+            if not paid:
+                # Free/scripted brackets never need a private billing row.
+                # Use the same anonymous path as the HTTP endpoint.
+                billing = None
         with self._lock, self._conn() as c:
+            if billing is not None:
+                c.execute("BEGIN IMMEDIATE")
+                existing = c.execute(
+                    "SELECT * FROM tournament_billing"
+                    " WHERE user_id=? AND idempotency_key=?",
+                    (billing["user_id"], billing["idempotency_key"])).fetchone()
+                if existing is not None:
+                    if existing["request_hash"] != billing["request_hash"]:
+                        raise BillingError("idempotency key was used for a different tournament",
+                                           409, "idempotency_conflict")
+                    if return_info:
+                        return {"tournament_id": existing["tournament_id"],
+                                "created": False}
+                    return existing["tournament_id"]
+                required = (billing.get("quote") or {}).get("total_credits")
+                if isinstance(required, bool) or not isinstance(required, int) \
+                        or required <= 0:
+                    raise BillingError("invalid paid-tournament credit quote",
+                                       400, "invalid_credit_quote")
+                self._ensure_profile_conn(c, billing["user_id"],
+                                          billing.get("email"), True)
+                profile = c.execute(
+                    "SELECT credits FROM profiles WHERE id=?",
+                    (billing["user_id"],)).fetchone()
+                if profile is None or int(profile["credits"]) < required:
+                    raise InsufficientCredits()
             c.execute(
                 "INSERT INTO tournaments (id, created, name, size, weapon,"
                 " sharp, arena, mode, status, current_round, models)"
@@ -828,7 +1240,75 @@ class LocalStorage:
                 (tid, time.time(), name, len(models), weapon,
                  ",".join(sharp), arena, mode, "queued", 0,
                  json.dumps(models)))
+            if billing is not None:
+                self._ensure_profile_conn(c, billing["user_id"],
+                                          billing.get("email"),
+                                          billing.get("email_verified", False))
+                c.execute(
+                    "INSERT INTO tournament_billing"
+                    "(tournament_id,user_id,email,email_verified,quote,request_hash,idempotency_key)"
+                    " VALUES(?,?,?,?,?,?,?)",
+                    (tid, billing["user_id"], billing.get("email"),
+                     int(bool(billing.get("email_verified"))),
+                     json.dumps(billing.get("quote") or {}),
+                     billing["request_hash"], billing["idempotency_key"]))
+        if return_info:
+            return {"tournament_id": tid, "created": True}
         return tid
+
+    def get_tournament_billing(self, tid):
+        with self._conn() as c:
+            row = c.execute("SELECT * FROM tournament_billing WHERE tournament_id=?",
+                            (tid,)).fetchone()
+            if not row:
+                return None
+            out = dict(row)
+            try:
+                out["quote"] = json.loads(out.get("quote") or "{}")
+            except (TypeError, ValueError):
+                out["quote"] = {}
+            return out
+
+    def abort_tournament_billing(self, tid):
+        """Close a stopped bracket without refunding actual provider usage.
+
+        Queued fights can be refunded in full.  Error fights are settled from
+        their persisted paid-call counters when available; without a usage
+        marker they consume the hold conservatively.  Running fights are left
+        for ``run_simulation`` to settle from provider usage.
+        """
+        with self._lock, self._conn() as c:
+            c.execute("BEGIN IMMEDIATE")
+            rows = c.execute(
+                "SELECT mc.match_id FROM match_charges mc JOIN matches m ON m.id=mc.match_id"
+                " WHERE mc.tournament_id=? AND mc.status='reserved'"
+                " AND m.status IN ('queued','error')", (tid,)).fetchall()
+            refunded = 0
+            for match_row in rows:
+                mid = match_row["match_id"]
+                match = c.execute("SELECT * FROM matches WHERE id=?", (mid,)).fetchone()
+                charge = c.execute(
+                    "SELECT * FROM match_charges WHERE match_id=? AND status='reserved'",
+                    (mid,)).fetchone()
+                if match is None or charge is None:
+                    continue
+                if match["status"] == "queued":
+                    charged = 0
+                elif not match["billing_usage_recorded"]:
+                    charged = int(charge["reserved_cost"])
+                else:
+                    charged = 0
+                    for slot in ("a", "b"):
+                        prov_side = slot
+                        if match["flip"]:
+                            prov_side = "b" if slot == "a" else "a"
+                        if int(match[f"paid_calls_{prov_side}"] or 0) > 0:
+                            charged += int(charge[f"cost_{slot}"] or 0)
+                result = self._settle_match_charge_conn(c, mid, charged)
+                refunded += int(result.get("refunded_cost") or 0)
+            c.execute("UPDATE tournament_billing SET status='aborted',"
+                      " updated_at=CURRENT_TIMESTAMP WHERE tournament_id=?", (tid,))
+            return {"tournament_id": tid, "refunded_cost": refunded}
 
     def set_tournament_status(self, tid, status, error=None):
         with self._lock, self._conn() as c:

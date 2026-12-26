@@ -2,11 +2,14 @@
 
 import json
 import time
+from types import SimpleNamespace
 
 import httpx
 import pytest
 import benchmark as B
 from storage_supabase import SupabaseStorage
+from billing import BillingError, tournament_storage_context
+from model_access import quote_tournament
 
 
 @pytest.fixture
@@ -19,6 +22,11 @@ def adapter():
         "elo": [],
         "tournaments": [],
         "tournament_matches": [],
+        "match_charges": [],
+        "tournament_billing": [],
+        "profiles": [],
+        "payments": [],
+        "credit_ledger": [],
         "replays": {},
     }
     seen = []
@@ -185,6 +193,81 @@ def test_match_lifecycle_keeps_all_provenance_and_vote_fields(adapter):
     )
 
 
+def test_byok_routing_flag_is_persisted_without_a_charge(adapter):
+    st, state, seen = adapter
+    mid = st.create_match(
+        "openai/gpt-4o-mini", "mock:duelist", ["tip"], byok_requested=True)
+    assert st.get_match(mid)["byok_requested"] is True
+    assert state["match_charges"] == []
+
+
+def test_cancel_charge_read_failure_never_falls_back_to_patch(
+        adapter, monkeypatch):
+    st, state, seen = adapter
+    mid = st.create_match("a/model", "b/model", ["tip"])
+
+    def unreadable_charge(_mid):
+        raise RuntimeError("transient charge read failure")
+
+    monkeypatch.setattr(st, "get_match_charge", unreadable_charge)
+    with pytest.raises(BillingError) as exc:
+        st.cancel_match(mid)
+    assert exc.value.code == "billing_storage_error"
+    assert state["matches"][0]["status"] == "queued"
+    assert state["matches"][0]["cancelled"] is False
+    assert not any(req.method == "PATCH" for req in seen)
+
+
+def test_cancel_schema_cache_miss_does_not_bypass_billing(adapter, monkeypatch):
+    st, state, seen = adapter
+    mid = st.create_match("a/model", "b/model", ["tip"])
+    request = httpx.Request("GET", "https://database.invalid/rest/v1/match_charges")
+    response = httpx.Response(400, request=request, json={
+        "code": "PGRST205",
+        "message": "Could not find the table 'public.match_charges' in the schema cache",
+    })
+
+    def schema_cache_miss(_mid):
+        raise httpx.HTTPStatusError("schema cache miss", request=request, response=response)
+
+    monkeypatch.setattr(st, "get_match_charge", schema_cache_miss)
+    with pytest.raises(BillingError):
+        st.cancel_match(mid)
+    assert state["matches"][0]["status"] == "queued"
+    assert not any(req.method == "PATCH" for req in seen)
+
+
+def test_cancel_legacy_missing_billing_schema_keeps_anonymous_patch(
+        adapter, monkeypatch):
+    st, state, seen = adapter
+    mid = st.create_match("a/model", "b/model", ["tip"])
+
+    def http_error(method, path, code, message):
+        request = httpx.Request(method, f"https://database.invalid/{path}")
+        response = httpx.Response(400, request=request, json={
+            "code": code, "message": message,
+        })
+        return httpx.HTTPStatusError(message, request=request, response=response)
+
+    def missing_charge(_mid):
+        raise http_error("GET", "rest/v1/match_charges", "42P01",
+                         'relation "public.match_charges" does not exist')
+
+    monkeypatch.setattr(st, "get_match_charge", missing_charge)
+    original_rest = st._rest
+
+    def missing_rpc(method, table, params=None, body=None, prefer=None):
+        if table == "rpc/cancel_match":
+            raise http_error(method, f"rest/v1/{table}", "PGRST202",
+                             "Could not find the function public.cancel_match")
+        return original_rest(method, table, params=params, body=body, prefer=prefer)
+
+    monkeypatch.setattr(st, "_rest", missing_rpc)
+    assert st.cancel_match(mid) is True
+    assert state["matches"][0]["status"] == "error"
+    assert state["matches"][0]["cancelled"] is True
+
+
 def test_missing_schema_never_retries_without_versions(adapter):
     st, state, seen = adapter
 
@@ -220,6 +303,26 @@ def test_tournament_contract(adapter):
     )
     assert st.recent_tournaments()[0]["status"] == "done"
     assert st.get_tournament("missing") is None
+
+
+def test_free_tournament_billing_context_uses_anonymous_insert(adapter):
+    st, state, seen = adapter
+    models = ["mock:duelist", "mock:berserker", "bot:pro", "bot:random"]
+    req = SimpleNamespace(
+        name="Free", models=models, weapon="sword", sharp=["tip"],
+        arena="normal", mode="macro",
+    )
+    context = tournament_storage_context(
+        quote_tournament(models), None, req, "free-key")
+    info = st.create_tournament(
+        req.name, models, req.weapon, req.sharp, req.arena, req.mode,
+        billing=context, return_info=True,
+    )
+    assert info["created"] is True
+    assert state["tournaments"][0]["id"] == info["tournament_id"]
+    assert state["tournament_billing"] == []
+    assert not any(req.url.path.endswith("create_tournament_with_billing")
+                   for req in seen)
 
 
 def test_leaderboard_filters_one_version_and_aggregates_cells(adapter):

@@ -86,7 +86,7 @@ class Match:
     def __init__(self, p1_kind, p2_kind, sharp, fx, log_path=None,
                  mode="macro", weapon="sword", arena="normal", api_key=None,
                  blindfolded=False, seed=None, match_length="full",
-                 max_turns=None, fallback_policy="strict"):
+                 max_turns=None, fallback_policy="strict", billing=None):
         from weapons import WEAPONS, WEAPON_ZONES
         from benchmark import (max_turns_for, MATCH_LENGTHS,
                                DEFAULT_MATCH_LENGTH, DEFAULT_FALLBACK_POLICY,
@@ -177,6 +177,15 @@ class Match:
         self.b2 = make_brain(p2_kind, self.sharp, mode=self.mode,
                              weapon=self.weapon, api_key=api_key,
                              seed=None if seed is None else int(seed) + 1)
+        # Billing authorization is attached to the brains, not to persisted
+        # replay data.  Each fighter gets its own tracker so a paid call on
+        # either canvas side can be refunded independently at settlement.
+        if billing:
+            fighters = (billing.get("fighters") or {})
+            for fid, brain in ((1, self.b1), (2, self.b2)):
+                context = fighters.get(fid)
+                if context:
+                    brain._billing = context
         if self.b1.label == self.b2.label:          # mirror match: disambiguate
             self.b1.label += " #1"
             self.b2.label += " #2"
@@ -360,6 +369,18 @@ class Match:
                 "usage_complete": t["usage_complete"],
             }
         a, b = _sum(1), _sum(2)
+
+        def _paid_calls(brain):
+            context = getattr(brain, "_billing", None) or {}
+            tracker = context.get("tracker") or {}
+            lock = tracker.get("lock")
+            if lock is not None:
+                with lock:
+                    return int(tracker.get("calls") or 0)
+            return int(tracker.get("calls") or 0)
+
+        paid_calls_a = _paid_calls(self.b1)
+        paid_calls_b = _paid_calls(self.b2)
         fb_used = bool(a["fallback_turns"] or b["fallback_turns"])
         return provenance(
             usage_complete_a=a["usage_complete"], usage_complete_b=b["usage_complete"],
@@ -378,6 +399,10 @@ class Match:
             prompt_tokens_b=b["prompt_tokens"],
             completion_tokens_b=b["completion_tokens"],
             api_calls_a=a["api_calls"], api_calls_b=b["api_calls"],
+            # Platform-credit usage is separate from provider token usage:
+            # it counts attempted calls to the authorized paid fighter,
+            # including failed calls, and is zero for free/BYOK slots.
+            paid_calls_a=paid_calls_a, paid_calls_b=paid_calls_b,
             latency_ms_max_a=a["latency_ms_max"],
             latency_ms_max_b=b["latency_ms_max"],
             models_used_a=a["models_used"], models_used_b=b["models_used"],

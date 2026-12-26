@@ -25,10 +25,14 @@ const SECTIONS = [
       ["Match results", "Winner, method, turn count, per-turn damage events, "
         + "the replay frames, and per-turn latency / fallback / "
         + "invalid-action counters."],
+      ["Paid account (optional)", "For paid models, paid brackets and checkout "
+        + "only: the Supabase user id, Google email verification status, email, "
+        + "credit balance, reservations and payment ledger. These private rows "
+        + "are never included in public match exports."],
       ["Votes", "Your tactical vote (the one that moves ratings) and, if you "
         + "fill them in, the optional execution / entertainment / deserved "
-        + "axes and a 1–5 confidence rating. Anonymous — no account, no "
-        + "user id."],
+        + "axes and a 1–5 confidence rating. Votes remain anonymous and are "
+        + "not linked to a paid account."],
       ["Aggregate analytics", "Page views and referrers (Vercel Analytics, "
         + "privacy-friendly, no cross-site cookies)."],
       ["Server logs", "The hosting provider records IP, timestamp, path and "
@@ -38,8 +42,9 @@ const SECTIONS = [
   {
     h: "What is NOT collected",
     rows: [
-      ["No accounts", "There is no signup, no email list on the arena "
-        + "itself, and no advertising or cross-site tracking."],
+      ["No email list or ads", "Paid-account sign-in is optional and uses "
+        + "Google through Supabase Auth. There is no arena email list, "
+        + "advertising account, or cross-site tracking."],
       ["No BYOK key storage", "A key pasted into the BYOK panel is sent "
         + "with one match request and never written to the database."],
       ["No prompt echo", "Your key is never echoed back in any API "
@@ -142,9 +147,9 @@ export default function TrustPage() {
             <tr>
               <td>Deletion / questions</td>
               <td>Open a GitHub issue or email the maintainer via the GitHub
-                profile linked in the footer. Because no accounts exist,
-                “my data” means data you can identify — point us at the
-                match id and it goes.</td>
+                profile linked in the footer. Point us at the match id for
+                public match data, or at your verified account email for
+                paid-account data.</td>
             </tr>
           </tbody>
         </table>

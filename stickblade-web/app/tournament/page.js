@@ -5,6 +5,7 @@ import {
   getModels, createTournament, getTournament, listTournaments,
 } from "@/lib/api";
 import SiteNav, { SiteFooter } from "@/components/SiteNav";
+import { requestKey, clearRequestKey } from "@/lib/idempotency";
 
 const WEAPON_ZONES = {
   sword:  ["tip", "edge", "back_edge", "pommel"],
@@ -53,6 +54,7 @@ function CreateBracket({ onCreated }) {
   const [busy, setBusy] = useState(false);
   const [recent, setRecent] = useState([]);
   const [err, setErr] = useState("");
+  const tournamentRequestRef = useRef({ key: null, body: null });
 
   useEffect(() => {
     getModels().then(setAllModels).catch((e) => setErr(e.message));
@@ -84,9 +86,11 @@ function CreateBracket({ onCreated }) {
     try {
       if (picked.length !== size)
         throw new Error(`pick exactly ${size} models (currently ${picked.length})`);
-      const r = await createTournament({
-        name, models: picked, weapon, sharp, arena, mode,
+      const body = { name, models: picked, weapon, sharp, arena, mode };
+      const r = await createTournament(body, {
+        idempotencyKey: requestKey(tournamentRequestRef, body),
       });
+      clearRequestKey(tournamentRequestRef);
       onCreated(r.tournament_id);
     } catch (e) {
       setErr(e.message); setBusy(false);

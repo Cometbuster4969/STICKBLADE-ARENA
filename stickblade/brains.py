@@ -211,6 +211,44 @@ def _provider_of(brain) -> str:
     return _PROVIDER_HOST.get(getattr(brain, "model", ""), "openrouter")
 
 
+def _track_provider_thread(brain, thread):
+    """Register a provider attempt with its fighter's billing context.
+
+    Only an authorized, exact selected paid model is a billable thread.  A
+    free buddy may still be running when settlement happens, but it must not
+    keep the paid slot reserved or cause an unnecessary charge.
+    """
+    context = getattr(brain, "_billing", None) or {}
+    tracker = context.get("tracker")
+    if not tracker:
+        return
+    lock = tracker.setdefault("lock", threading.Lock())
+    with lock:
+        tracker.setdefault("threads", set()).add(thread)
+        tracker.setdefault("billable_threads", set())
+        if context.get("slot_paid") and not context.get("byok"):
+            from model_access import access_for
+            canonical = _model_id_of(brain)
+            if (canonical == context.get("selected_model")
+                    and access_for(canonical).get("tier") == "paid"):
+                tracker["billable_threads"].add(thread)
+
+
+def _untrack_provider_thread(brain, thread):
+    context = getattr(brain, "_billing", None) or {}
+    tracker = context.get("tracker")
+    if not tracker:
+        return
+    lock = tracker.get("lock")
+    if lock is not None:
+        with lock:
+            tracker.get("threads", set()).discard(thread)
+            tracker.get("billable_threads", set()).discard(thread)
+    else:
+        tracker.get("threads", set()).discard(thread)
+        tracker.get("billable_threads", set()).discard(thread)
+
+
 def _phase_of(state):
     """side_phase() for whoever `me` is in this state (left archer = 0)."""
     me = (state.get("me") or {}).get("torso") or (0, 0)
@@ -425,6 +463,26 @@ def _buddies_for(brain, k=2):
     )
     tier = _MODEL_TIER.get(lookup_id, "mid") # unknown ids default to mid tier
     pool = [m for m in _BUDDY_POOLS.get(tier, []) if m != lookup_id]
+    # Paid buddy substitution is disabled.  A paid slot may retry its exact
+    # selected model, but it must never drift onto a different paid model
+    # without a new reservation; a free/scripted slot must never acquire one
+    # at all.  This is intentionally stricter than the old resilience ladder.
+    from model_access import access_for
+    safe_pool = []
+    for candidate in pool:
+        try:
+            tier_name = access_for(candidate).get("tier")
+        except Exception:
+            tier_name = "paid"       # malformed config fails closed
+        if tier_name == "paid":
+            continue
+        # A BYOK key is OpenRouter-only.  Never silently spend the server's
+        # Groq quota on a BYOK match, even if an operator later marks a Groq
+        # model free.
+        if getattr(brain, "_byok", False) and candidate.startswith("groq:"):
+            continue
+        safe_pool.append(candidate)
+    pool = safe_pool
     # Skip buddies whose provider key isn't configured so we never build
     # dead httpx.Client pools that immediately 401.
     pool = [m for m in pool
@@ -594,6 +652,66 @@ class Brain:
         with self._usage_lock:
             return dict(self.usage)
 
+    def _record_provider_call(self):
+        """Authorize and account for one attempted provider request.
+
+        This runs *before* HTTP so failed and timed-out calls cannot become
+        free usage.  API workers attach a per-fighter billing context.  Paid
+        fallbacks are deliberately restricted to the exact selected paid
+        model; a free slot can never silently acquire a server-paid buddy.
+        Direct/offline Matches have no billing context and retain their old
+        behaviour, while buddy selection below still excludes paid models.
+        """
+        from model_access import access_for
+        from billing import BillingError
+        canonical = _model_id_of(self)
+        try:
+            tier = access_for(canonical).get("tier")
+        except Exception:
+            # Malformed pricing must fail closed, not turn a paid call into a
+            # free one.
+            tier = "paid"
+        if tier != "paid":
+            return
+        context = getattr(self, "_billing", None)
+        if not context or context.get("byok"):
+            return
+        allowed = context.get("allowed_paid_models")
+        try:
+            if ((not context.get("slot_paid"))
+                    or canonical != context.get("selected_model")
+                    or (allowed is not None and canonical not in allowed)):
+                raise BillingError(
+                    "paid fallback model is not authorized for this fighter",
+                    403, "paid_model_not_authorized")
+        except BillingError:
+            # A rejected fallback never reaches HTTP.  Remove its potential
+            # billable-thread marker so settlement cannot wait on or charge an
+            # unauthorized attempt.  Unexpected errors remain conservative.
+            tracker = context.get("tracker")
+            if tracker:
+                lock = tracker.get("lock")
+                if lock is not None:
+                    with lock:
+                        tracker.get("billable_threads", set()).discard(
+                            threading.current_thread())
+                else:
+                    tracker.get("billable_threads", set()).discard(
+                        threading.current_thread())
+            raise
+        tracker = context.setdefault(
+            "tracker", {"calls": 0, "models": {}, "lock": threading.Lock()})
+        lock = tracker.setdefault("lock", threading.Lock())
+        with lock:
+            tracker["calls"] = int(tracker.get("calls") or 0) + 1
+            models = tracker.setdefault("models", {})
+            models[canonical] = int(models.get(canonical, 0)) + 1
+            # Direct calls in tests/tools have no registered thread.  Only
+            # promote a thread that the timeout wrapper actually registered.
+            if threading.current_thread() in tracker.get("threads", set()):
+                tracker.setdefault("billable_threads", set()).add(
+                    threading.current_thread())
+
     def _clean(self, raw):
         """Mode-aware sanitization of a parsed LLM reply."""
         if self.mode == "joint":
@@ -615,14 +733,22 @@ class Brain:
     def chat_with_timeout(self, system, user, max_tokens=80,
                           temperature=0.95, fallback=""):
         out = {}
+        th = None
         def run():
             try:
                 out["r"] = self.chat(system, user, max_tokens=max_tokens,
                                      temperature=temperature)
             except Exception as e:
                 out["err"] = str(e)[:80]
+            finally:
+                _untrack_provider_thread(self, th)
         th = threading.Thread(target=run, daemon=True)
-        th.start()
+        _track_provider_thread(self, th)
+        try:
+            th.start()
+        except Exception:
+            _untrack_provider_thread(self, th)
+            raise
         th.join(min(C.LLM_TIMEOUT, 15))   # quips shouldn't block long
         return _trim(out.get("r") or fallback)
 
@@ -693,6 +819,10 @@ class Brain:
                         label=self.label + "→buddy",
                         mode=self.mode, weapon=self.weapon,
                         api_key=origin_key if getattr(self, "_byok", False) else None)
+                # Preserve the slot's authorization context for defense in
+                # depth.  Paid buddies are filtered above; free buddies share
+                # only non-secret billing metadata/tracker state.
+                buddy._billing = getattr(self, "_billing", None)
                 attempts.append((buddy, _timeout_for(buddy_id)))
             except Exception:
                 # Provider not configured / brain init failed — skip silently.
@@ -741,6 +871,7 @@ class Brain:
                 continue  # a timed-out thread cannot safely reuse this brain
             out = {}
             brain._inflight += 1
+            th = None
             def _run(brain=brain, out=out):
                 try:
                     out["r"] = brain.decide(state)
@@ -748,8 +879,17 @@ class Brain:
                     out["err"] = str(e)[:200]
                 finally:
                     brain._inflight -= 1
+                    # Use the actual running thread: the loop variable `th`
+                    # may already refer to a later attempt.
+                    _untrack_provider_thread(brain, threading.current_thread())
             th = threading.Thread(target=_run, daemon=True)
-            th.start()
+            _track_provider_thread(brain, th)
+            try:
+                th.start()
+            except Exception:
+                brain._inflight -= 1
+                _untrack_provider_thread(brain, th)
+                raise
             th.join(timeout_s)
             pending_threads.append(th)
 
@@ -1009,10 +1149,17 @@ class GPTBrain(Brain):
         # mode so the match still resolves through a real API call rather
         # than the mock brain.
         try:
+            self._record_provider_call()
             r = self.client.chat.completions.create(
                 model=self.model, messages=msgs, temperature=0.8, max_tokens=150,
                 response_format=_decide_json_schema(self.actions))
-        except Exception:
+        except Exception as exc:
+            # If authorization itself failed, do not issue the fallback
+            # request with the same unauthorized model.
+            from billing import BillingError
+            if isinstance(exc, BillingError):
+                raise
+            self._record_provider_call()
             r = self.client.chat.completions.create(
                 model=self.model, messages=msgs, temperature=0.8, max_tokens=150,
                 response_format={"type": "json_object"})
@@ -1028,6 +1175,7 @@ class GPTBrain(Brain):
         return self._clean(_extract_json(txt))
 
     def chat(self, system, user, max_tokens=80, temperature=0.95):
+        self._record_provider_call()
         r = self.client.chat.completions.create(
             model=self.model,
             messages=[{"role": "system", "content": system},
@@ -1074,6 +1222,7 @@ class GeminiBrain(Brain):
                 system_instruction=self.sys, temperature=0.8,
                 max_output_tokens=450 if self.mode == 'joint' else 200,
                 response_mime_type="application/json")
+        self._record_provider_call()
         r = self.client.models.generate_content(
             model=self.model, contents=self.convo[-7:], config=cfg)
         # Gemini reports usage as usageMetadata (Pydantic object on google-genai
@@ -1097,6 +1246,7 @@ class GeminiBrain(Brain):
 
     def chat(self, system, user, max_tokens=80, temperature=0.95):
         from google.genai import types
+        self._record_provider_call()
         r = self.client.models.generate_content(
             model=self.model,
             contents=[{"role": "user", "parts": [{"text": user}]}],
@@ -1169,6 +1319,7 @@ class OpenRouterBrain(Brain):
         rp = _reasoning_policy(self.model)
         if rp:
             payload["reasoning"] = rp
+        self._record_provider_call()
         r = self._client.post("/chat/completions", json=payload)
         # Surface OpenRouter's actual error text instead of httpx's generic
         # 'Client error N for url ...'. OR returns {"error": {"message":...}}
@@ -1233,6 +1384,7 @@ class OpenRouterBrain(Brain):
         rp = _reasoning_policy(self.model)
         if rp:
             payload["reasoning"] = rp
+        self._record_provider_call()
         r = self._client.post("/chat/completions", json=payload)
         if r.status_code >= 400:
             err = ""
@@ -1406,6 +1558,7 @@ class GroqBrain(OpenRouterBrain):
                 else "", self.mode == "joint"),
         }
         payload.update(self._groq_reasoning_params())
+        self._record_provider_call()
         r = self._client.post("/chat/completions", json=payload)
         if r.status_code >= 400:
             err = ""
@@ -1452,6 +1605,7 @@ class GroqBrain(OpenRouterBrain):
             "max_tokens": max(max_tokens, 400),
         }
         payload.update(self._groq_reasoning_params())
+        self._record_provider_call()
         r = self._client.post("/chat/completions", json=payload)
         if r.status_code >= 400:
             err = ""

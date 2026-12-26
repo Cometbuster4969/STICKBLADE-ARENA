@@ -15,6 +15,7 @@ Run:  uvicorn server:app --host 0.0.0.0 --port 8000
 import os
 import threading
 import time
+import uuid
 
 # Must be set before anything imports pygame — `main` builds an SDL window.
 os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
@@ -42,6 +43,8 @@ from typing import Literal
 
 import config as C
 import security
+import billing as billing_service
+import model_access
 from privacy import is_released, public_replay
 from benchmark import max_turns_for
 from benchmark import (BENCHMARK_VERSION,
@@ -67,19 +70,26 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=os.environ.get("CORS_ORIGINS", _DEFAULT_CORS).split(","),
     allow_methods=["GET", "POST", "OPTIONS"],
-    allow_headers=["Content-Type", "X-Admin-Token", "X-Cancel-Token"],
+    allow_headers=["Content-Type", "Authorization", "Idempotency-Key",
+                   "X-Admin-Token", "X-Cancel-Token"],
 )
 
 
 @app.middleware("http")
 async def security_middleware(request: Request, call_next):
     # global per-IP request throttle + security headers on every response
-    if request.url.path.startswith("/api"):
+    # Stripe authenticates its own webhook with a signature; do not apply the
+    # browser/IP throttle to that machine-to-machine callback.
+    if request.url.path.startswith("/api") and request.url.path != "/api/billing/webhook":
         try:
             security.check_request(request)
         except HTTPException as e:
             return JSONResponse({"detail": e.detail}, status_code=e.status_code)
-    response = await call_next(request)
+    try:
+        response = await call_next(request)
+    except (billing_service.BillingError, model_access.ModelAccessError) as e:
+        response = JSONResponse({"detail": str(e), "code": e.code},
+                                status_code=e.status_code)
     for k, v in security.SECURITY_HEADERS.items():
         response.headers[k] = v
     return response
@@ -178,6 +188,59 @@ def version():
             "admin_bypass": bool(os.environ.get("ADMIN_TOKEN"))}
 
 
+class CheckoutReq(BaseModel):
+    pack_id: str = Field(min_length=1, max_length=120)
+
+
+@app.get("/api/me")
+def me(request: Request):
+    """Return the caller's own profile; never accept a user ID from the body."""
+    token = billing_service.bearer_token(request)
+    if not token:
+        return {
+            "authenticated": False,
+            "auth_configured": bool(
+                os.environ.get("SUPABASE_URL")
+                and (os.environ.get("SUPABASE_ANON_KEY")
+                     or os.environ.get("SUPABASE_KEY"))),
+            "billing_configured": bool(
+                os.environ.get("STRIPE_CREDIT_PACKS_JSON","").strip()),
+        }
+    user = billing_service.verify_google_user(token)
+    profile = store.ensure_profile(user["id"], user["email"], True)
+    return {
+        "authenticated": True,
+        "user": {"id": user["id"], "email": user["email"]},
+        "credits": int(profile.get("credits") or 0),
+        "auth_configured": True,
+        "billing_configured": bool(
+            os.environ.get("STRIPE_CREDIT_PACKS_JSON","").strip()),
+    }
+
+
+@app.get("/api/billing/packs")
+def billing_packs():
+    if not os.environ.get("STRIPE_CREDIT_PACKS_JSON","").strip():
+        return {"packs": [], "configured": False}
+    return {"packs": billing_service.credit_packs_public(), "configured": True}
+
+
+@app.post("/api/billing/checkout")
+def billing_checkout(req: CheckoutReq, request: Request):
+    token = billing_service.bearer_token(request)
+    if not token:
+        raise billing_service.AuthenticationRequired()
+    user = billing_service.verify_google_user(token)
+    return billing_service.create_checkout_session(user, req.pack_id)
+
+
+@app.post("/api/billing/webhook")
+async def billing_webhook(request: Request):
+    # The raw body is required for Stripe signature verification.
+    return billing_service.handle_stripe_webhook(
+        store, await request.body(), request.headers.get("stripe-signature"))
+
+
 @app.get("/api/health")
 def health():
     """Cheap liveness check — used by the frontend to distinguish between
@@ -248,16 +311,18 @@ def _model_meta(mid: str, name: str) -> dict:
     modes = ["macro"] if mid.startswith("bot:") else ["macro", "joint"]
     low = mid.lower()
     reasoning = any(t in low for t in ("reasoning", "thinking", "r1", "-pro"))
+    access = model_access.public_model_meta(mid)
     return {
         "id": mid,
         "name": name,
         "provider": _provider_of(mid),
-        "tier": "no-api" if no_api else ("free" if mid.endswith(":free") else "paid"),
+        "tier": access["access_tier"],
         "est_turn_s": 0 if no_api else int(round(_timeout_for(mid))),
         "reasoning": bool(reasoning and not no_api),
         "no_api": no_api,
         "modes": modes,
         "cooldown_s": int(max(0.0, _COOLDOWN.get(mid, 0) - _t.time())),
+        **access,
     }
 
 
@@ -594,12 +659,18 @@ def _validate_id(id_: str) -> None:
 
 @app.post("/api/match")
 def create_match(req: MatchReq, request: Request):
-    # validate first so rejected requests don't consume the rate budget
+    # Validate before consuming rate budget or reserving credits.  Keep the
+    # historical BYOK behaviour for malformed optional keys: they are ignored,
+    # never persisted, and never accidentally switch a free match into a paid
+    # one.  A well-formed key is the only value that enables BYOK routing.
+    raw_api_key = (req.api_key or "").strip()
+    byok = len(raw_api_key) >= 20 and raw_api_key.startswith("sk-")
+    api_key = raw_api_key if byok else None
     with security.CREATION_LOCK:
         for mdl in (req.model_a, req.model_b):
             if not _valid_model(mdl):
                 raise HTTPException(400, f"unknown model: {mdl}")
-            security.check_model_spend_policy(mdl, C.ARENA_MODELS)
+            security.check_model_spend_policy(mdl, C.ARENA_MODELS, byok=byok)
         from weapons import WEAPONS, WEAPON_ZONES
         if req.weapon not in WEAPONS:
             raise HTTPException(400, f"invalid weapon '{req.weapon}'. Valid weapons: {WEAPONS}")
@@ -608,6 +679,11 @@ def create_match(req: MatchReq, request: Request):
             raise HTTPException(400, f"invalid sharp zones {req.sharp} for weapon '{req.weapon}'. Valid zones: {valid_zones}")
         if req.blind and req.flip is not None:
             security.require_admin(request)
+
+        # This verifies a Google session only when platform credits are due.
+        # BYOK-eligible paid models remain payable directly by the user.
+        quote = billing_service.authorize_match(
+            request, req.model_a, req.model_b, byok=byok)
         security.check_match_allowed(request, jobs.qsize(),
                                      tournament_queue=tournament_jobs.qsize())
         weapon = req.weapon
@@ -615,45 +691,126 @@ def create_match(req: MatchReq, request: Request):
         mode = req.mode
         arena = req.arena
         blindfolded = bool(req.blindfolded)
-        # Benchmark provenance requires an integer seed: the replay
-        # integrity panel checks it (`seed_present`), and a seeded match
-        # re-simulates bit-for-bit from its action log. The UI sends null
-        # for "random" — draw one here so every published match ships
-        # seeded instead of with a NULL the verifier can never accept.
         import secrets as _secrets
         seed = req.seed if req.seed is not None else _secrets.randbelow(2 ** 31)
-        mid = store.create_match(req.model_a, req.model_b, sharp, req.blind,
-                                 weapon, mode=mode, arena=arena,
-                                 blindfolded=blindfolded,
-                                 seed=seed, match_length=req.match_length,
-                                 fallback_policy=req.fallback_policy)
-        MATCH_MODES[mid] = {"mode": mode, "weapon": weapon, "arena": arena,
-                            "blindfolded": blindfolded, "seed": seed,
-                            "match_length": req.match_length,
-                            "fallback_policy": req.fallback_policy}
-        _obs_bump("matches_created")
-        # BYOK: stash the user-supplied key in-memory for the worker to
-        # consume. Basic sanity check (OR keys start with 'sk-or-') so we
-        # don't accept obvious garbage; anything else with the sk- prefix
-        # is passed through (OR occasionally accepts alt formats).
-        if req.api_key:
-            k = req.api_key.strip()
-            if len(k) >= 20 and k.startswith("sk-"):
-                MATCH_API_KEYS[mid] = k
-        # Lock in the A↔green/B↔blue random assignment at queue time so even
-        # the worker that picks up the job can't pre-leak which colored
-        # ragdoll the user's picks correspond to.
-        import random as _r
-        MATCH_FLIP[mid] = bool(req.flip) if req.flip is not None \
-            else _r.random() < 0.5
-        jobs.put(mid)
-        return {"match_id": mid, "status": "queued", "mode": mode,
+
+        created = True
+        context = None
+        if quote["platform_paid"]:
+            mid = uuid.uuid4().hex[:12]
+            context = billing_service.storage_billing_context(
+                quote, quote["user"], req, seed,
+                billing_service.idempotency_key(request))
+            info = store.create_match(
+                req.model_a, req.model_b, sharp, req.blind, weapon,
+                mode=mode, arena=arena, blindfolded=blindfolded,
+                seed=seed, match_length=req.match_length,
+                fallback_policy=req.fallback_policy, match_id=mid,
+                billing=context, return_info=True, byok_requested=byok)
+            mid = info["match_id"]
+            created = bool(info.get("created", True))
+        else:
+            mid = store.create_match(
+                req.model_a, req.model_b, sharp, req.blind, weapon,
+                mode=mode, arena=arena, blindfolded=blindfolded,
+                seed=seed, match_length=req.match_length,
+                fallback_policy=req.fallback_policy, byok_requested=byok)
+
+        if created:
+            MATCH_MODES[mid] = {
+                "mode": mode, "weapon": weapon, "arena": arena,
+                "blindfolded": blindfolded, "seed": seed,
+                "match_length": req.match_length,
+                "fallback_policy": req.fallback_policy,
+                # Keep the server-derived quote in memory for fallback
+                # authorization and per-slot settlement.  It contains no API
+                # key; durable charge rows remain the source after restart.
+                "billing": {
+                    **{k: v for k, v in (context or {}).items()
+                       if k not in ("user_id", "email", "email_verified",
+                                    "request_hash", "idempotency_key")},
+                    "platform_paid": quote["platform_paid"],
+                    "allowed_paid_models": quote["allowed_paid_models"],
+                    "byok": quote["byok"],
+                    "model_a": req.model_a,
+                    "model_b": req.model_b,
+                    "cost_a": next((s["credits"] for s in quote["paid_slots"]
+                                    if s["slot"] == "a"), 0),
+                    "cost_b": next((s["credits"] for s in quote["paid_slots"]
+                                    if s["slot"] == "b"), 0),
+                    "reserved_cost": quote["total_credits"],
+                },
+            }
+            _obs_bump("matches_created")
+            if api_key:
+                MATCH_API_KEYS[mid] = api_key
+            import random as _r
+            MATCH_FLIP[mid] = bool(req.flip) if req.flip is not None \
+                else _r.random() < 0.5
+            jobs.put(mid)
+            status = "queued"
+        else:
+            # Idempotent retry: never queue or charge the match again.  Restore
+            # in-memory routing from the durable row after a process restart.
+            existing = store.get_match(mid) or {}
+            retry_charge = (info.get("charge") if isinstance(info, dict) else None) or {}
+            if not retry_charge and callable(getattr(store, "get_match_charge", None)):
+                retry_charge = store.get_match_charge(mid) or {}
+            retry_allowed = retry_charge.get("allowed_paid_models") or []
+            if isinstance(retry_allowed, str):
+                import json as _json
+                try:
+                    retry_allowed = _json.loads(retry_allowed)
+                except (TypeError, ValueError):
+                    retry_allowed = []
+            retry_byok = retry_charge.get("byok", False)
+            if isinstance(retry_byok, str):
+                retry_byok = retry_byok.lower() in ("1", "true", "yes", "t")
+            if mid not in MATCH_MODES:
+                MATCH_MODES[mid] = {
+                    "mode": existing.get("mode") or mode,
+                    "weapon": existing.get("weapon") or weapon,
+                    "arena": existing.get("arena") or arena,
+                    "blindfolded": bool(existing.get("blindfolded", blindfolded)),
+                    "seed": existing.get("seed", seed),
+                    "match_length": existing.get("match_length") or req.match_length,
+                    "fallback_policy": existing.get("fallback_policy") or req.fallback_policy,
+                    # Rebuild the original non-secret authorization from the
+                    # durable charge.  A blanket byok=True fallback would
+                    # incorrectly refuse ordinary platform-paid retries and
+                    # could authorize the wrong payment route.
+                    "billing": {
+                        "platform_paid": bool(
+                            int(retry_charge.get("reserved_cost") or 0) > 0)
+                        if retry_charge else True,
+                        "allowed_paid_models": list(retry_allowed),
+                        "byok": bool(retry_byok) if retry_charge else False,
+                        "model_a": existing.get("model_a") or req.model_a,
+                        "model_b": existing.get("model_b") or req.model_b,
+                        "cost_a": int(retry_charge.get("cost_a") or 0),
+                        "cost_b": int(retry_charge.get("cost_b") or 0),
+                        "reserved_cost": int(retry_charge.get("reserved_cost") or 0),
+                        "tournament_id": retry_charge.get("tournament_id"),
+                    },
+                }
+            if existing.get("status") == "queued" and mid not in MATCH_FLIP:
+                MATCH_FLIP[mid] = bool(existing.get("flip", False))
+            status = existing.get("status") or "queued"
+            seed = MATCH_MODES[mid].get("seed", seed)
+
+        reserved_response = quote["total_credits"]
+        if not created and isinstance(info, dict):
+            reserved_response = (info.get("charge") or {}).get(
+                "reserved_cost", reserved_response)
+        return {"match_id": mid, "status": status, "mode": mode,
                 "weapon": weapon, "arena": arena,
                 "match_length": req.match_length, "seed": seed,
                 "fallback_policy": req.fallback_policy,
                 "flip_pinned": req.flip is not None,
                 "max_turns": max_turns_for(req.match_length),
-                "cancel_token": cancel_token_for(mid)}
+                "cancel_token": cancel_token_for(mid),
+                "created": created,
+                "credits_reserved": reserved_response}
 
 
 @app.get("/api/match/{mid}")
@@ -1088,13 +1245,12 @@ class TournamentReq(BaseModel):
 
 @app.post("/api/tournament")
 def create_tournament(req: TournamentReq, request: Request):
-    # validate inputs (same gates as single-match)
+    # Validate first, then authorize before consuming either spend quota.
     with security.CREATION_LOCK:
         for mdl in req.models:
             if not _valid_model(mdl):
                 raise HTTPException(400, f"unknown model: {mdl}")
             security.check_model_spend_policy(mdl, C.ARENA_MODELS)
-        # only 4- or 8-model brackets supported (clean single-elim)
         if len(req.models) not in (4, 8):
             raise HTTPException(400, "tournament size must be 4 or 8 models")
         if len(set(req.models)) != len(req.models):
@@ -1106,19 +1262,38 @@ def create_tournament(req: TournamentReq, request: Request):
         valid_zones = WEAPON_ZONES[req.weapon]
         if not req.sharp or not all(z in valid_zones for z in req.sharp):
             raise HTTPException(400, f"invalid sharp zones {req.sharp} for weapon '{req.weapon}'. Valid zones: {valid_zones}")
-        weapon = req.weapon
-        sharp  = req.sharp
-        arena  = req.arena
-        mode   = req.mode
 
+        # Free/scripted brackets remain anonymous.  A bracket containing any
+        # platform-paid fighter requires a verified Google identity and a
+        # server-derived quote; no client-supplied price or user ID is trusted.
+        quote = billing_service.authorize_tournament(request, req.models)
         security.check_match_allowed(request, jobs.qsize(),
                                      cost=len(req.models) - 1,
                                      tournament_queue=tournament_jobs.qsize())
-        tid = store.create_tournament(req.name, req.models, weapon, sharp,
-                                      arena, mode)
-        tournament_jobs.put(tid)
-        return {"tournament_id": tid, "status": "queued",
-                "size": len(req.models), "weapon": weapon, "arena": arena}
+        paid = bool(quote["platform_paid"])
+        context = None
+        if paid:
+            context = billing_service.tournament_storage_context(
+                quote, quote["user"], req,
+                billing_service.idempotency_key(request))
+        info = store.create_tournament(
+            req.name, req.models, req.weapon, req.sharp, req.arena, req.mode,
+            billing=context, return_info=paid)
+        if paid:
+            tid = info["tournament_id"]
+            created = bool(info.get("created", True))
+        else:
+            tid = info
+            created = True
+        if created:
+            tournament_jobs.put(tid)
+        existing = store.get_tournament(tid) if not created else None
+        return {"tournament_id": tid,
+                "status": (existing or {}).get("status") or "queued",
+                "size": len(req.models), "weapon": req.weapon,
+                "arena": req.arena, "paid": paid, "created": created,
+                "credits_required": quote["total_credits"] if paid else 0,
+                "reservation": "per_fight" if paid else "none"}
 
 
 @app.get("/api/tournament/{tid}")
