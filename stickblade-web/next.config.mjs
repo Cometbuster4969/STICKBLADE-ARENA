@@ -38,8 +38,14 @@ if (PUBLIC_API_BASE) {
     PUBLIC_API_ORIGIN = new URL(PUBLIC_API_BASE).origin;
   } catch { /* ignore malformed override */ }
 }
+let SUPABASE_ORIGIN = "";
+if (process.env.NEXT_PUBLIC_SUPABASE_URL) {
+  try {
+    SUPABASE_ORIGIN = new URL(process.env.NEXT_PUBLIC_SUPABASE_URL).origin;
+  } catch { /* ignore malformed optional Auth URL */ }
+}
 const CONNECT_ORIGINS = Array.from(
-  new Set([API_ORIGIN, PUBLIC_API_ORIGIN].filter(Boolean))
+  new Set([API_ORIGIN, PUBLIC_API_ORIGIN, SUPABASE_ORIGIN].filter(Boolean))
 ).join(" ");
 
 const ContentSecurityPolicy = [
@@ -141,6 +147,8 @@ const nextConfig = {
     // breaks the moment the page is opened from any other machine
     // (a teammate's laptop, a preview URL, a phone on the LAN).
     NEXT_PUBLIC_API_BASE: PUBLIC_API_BASE,
+    NEXT_PUBLIC_SUPABASE_URL: process.env.NEXT_PUBLIC_SUPABASE_URL || "",
+    NEXT_PUBLIC_SUPABASE_ANON_KEY: process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || "",
   },
   // Same-origin API proxy. Lets the browser talk to the backend without
   // knowing where it lives — no CORS, no hard-coded host, works behind any

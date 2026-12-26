@@ -18,6 +18,8 @@ import uuid
 
 import httpx
 
+from billing import BillingError, InsufficientCredits
+
 K_FACTOR = 32
 START_ELO = 1000.0
 BUCKET = "replays"
@@ -92,19 +94,15 @@ class SupabaseStorage:
     def create_match(self, model_a, model_b, sharp, blind=True, weapon="sword",
                      mode="macro", arena="normal", blindfolded=False,
                      seed=None, match_length="full", max_turns=None,
-                     fallback_policy="strict"):
-        """Create a match row, carrying the benchmark-spec provenance.
-
-        The version triple + seed + length + fallback policy are recorded at
-        CREATION time (not finish). Apply supabase_schema.sql before
-        deploying; missing schema must fail, not silently discard provenance.
-        """
+                     fallback_policy="strict", match_id=None, billing=None,
+                     return_info=False, byok_requested=False):
+        """Create a match row, optionally with an atomic credit reservation."""
         from benchmark import (BENCHMARK_VERSION, PHYSICS_VERSION,
                                SPEC_FINGERPRINT, max_turns_for,
                                FALLBACK_POLICIES, DEFAULT_FALLBACK_POLICY,
                                MATCH_LENGTHS, DEFAULT_MATCH_LENGTH)
         from brains import PROMPT_VERSION
-        mid = uuid.uuid4().hex[:12]
+        mid = match_id or uuid.uuid4().hex[:12]
         ml = (match_length or DEFAULT_MATCH_LENGTH).lower()
         if ml not in MATCH_LENGTHS:
             ml = DEFAULT_MATCH_LENGTH
@@ -118,7 +116,6 @@ class SupabaseStorage:
             "status": "queued",
             "blind": bool(blind), "voted": False, "flip": False,
             "cancelled": False,
-            # ---- benchmark spec v1.0 provenance ----
             "benchmark_version": BENCHMARK_VERSION,
             "physics_version": PHYSICS_VERSION,
             "prompt_version": str(PROMPT_VERSION),
@@ -128,9 +125,84 @@ class SupabaseStorage:
             "max_turns": int(max_turns) if max_turns else max_turns_for(ml),
             "fallback_policy": pol,
             "ranking_eligible": pol != "demo",
+            "byok_requested": bool(byok_requested),
         }
+        if billing is not None:
+            result = self._billing_rpc("create_match_with_credits", {
+                "p_match": body, "p_billing": billing,
+            })
+            if return_info:
+                return result
+            return result["match_id"]
         self._rest("POST", "matches", body=body)
+        if return_info:
+            return {"match_id": mid, "created": True}
         return mid
+
+    def _billing_rpc(self, name: str, body: dict) -> dict:
+        """Call a private billing RPC and translate only known safe errors."""
+        try:
+            result = self._rest("POST", f"rpc/{name}", body=body)
+        except httpx.HTTPStatusError as exc:
+            try:
+                detail = exc.response.json()
+            except ValueError:
+                detail = {}
+            message = str(detail.get("message") or detail.get("details") or exc)
+            lowered = message.lower()
+            if "insufficient_credits" in lowered or "insufficient credits" in lowered:
+                raise InsufficientCredits() from exc
+            if "authentication_required" in lowered:
+                raise BillingError("paid match requires a verified Google identity",
+                                   401, "authentication_required") from exc
+            if "invalid_credit_quote" in lowered or "invalid_tournament_billing" in lowered:
+                raise BillingError("invalid credit quote", 400,
+                                   "invalid_credit_quote") from exc
+            if "idempotency_conflict" in lowered or "different match" in lowered:
+                raise BillingError("idempotency key was used for a different match",
+                                   409, "idempotency_conflict") from exc
+            if "payment_conflict" in lowered or "conflicting payment" in lowered:
+                raise BillingError("conflicting payment event", 409,
+                                   "payment_conflict") from exc
+            raise BillingError("billing database operation failed", 502,
+                               "billing_storage_error") from exc
+        if isinstance(result, list):
+            result = result[0] if result else {}
+        return result if isinstance(result, dict) else {"result": result}
+
+    def ensure_profile(self, user_id: str, email: str | None = None,
+                       verified: bool = False) -> dict:
+        return self._billing_rpc("ensure_profile", {
+            "p_user_id": user_id, "p_email": email, "p_verified": bool(verified),
+        })
+
+    def get_credit_balance(self, user_id: str) -> int:
+        rows = self._rest("GET", "profiles", params={
+            "id": f"eq.{user_id}", "select": "credits", "limit": "1",
+        })
+        return int(rows[0]["credits"]) if rows else 0
+
+    def get_match_charge(self, mid: str) -> dict | None:
+        rows = self._rest("GET", "match_charges", params={
+            "match_id": f"eq.{mid}", "limit": "1",
+        })
+        return dict(rows[0]) if rows else None
+
+    def settle_match_charge(self, mid: str, charged_cost: int) -> dict:
+        return self._billing_rpc("settle_match_charge", {
+            "p_match_id": mid, "p_charged_cost": int(charged_cost),
+        })
+
+    def record_credit_purchase(self, user_id: str, event_id: str,
+                               checkout_session_id: str, pack_id: str,
+                               amount_minor: int, currency: str,
+                               credits: int) -> dict:
+        return self._billing_rpc("record_credit_purchase", {
+            "p_user_id": user_id, "p_event_id": event_id,
+            "p_checkout_session_id": checkout_session_id, "p_pack_id": pack_id,
+            "p_amount_minor": int(amount_minor), "p_currency": currency,
+            "p_credits": int(credits),
+        })
 
     def cancel_match(self, mid):
         """Mark a queued/running match cancelled (action-plan §13).
@@ -139,6 +211,70 @@ class SupabaseStorage:
         cancelled; finished matches are immutable. Returns True only when a
         row was actually updated.
         """
+        # Paid queued cancellations use one RPC so the match update and
+        # full refund are atomic.  A transient charge-read failure must never
+        # turn a paid cancellation into an unconditional PATCH.  The only
+        # legacy fallback is for an explicitly absent billing schema, where
+        # no match_charges rows can exist yet.
+        legacy_missing_billing = False
+        try:
+            charge = self.get_match_charge(mid)
+        except httpx.HTTPStatusError as exc:
+            try:
+                detail = exc.response.json() or {}
+            except ValueError:
+                detail = {}
+            message = str(detail.get("message") or detail.get("details") or "").lower()
+            # PGRST205 is only a schema-cache miss and can be transient; it
+            # does not prove that no paid charge exists.  Only PostgreSQL's
+            # definitive undefined-table error permits the legacy fallback.
+            missing_table = (
+                detail.get("code") == "42P01"
+                and "match_charges" in message
+            )
+            if not missing_table:
+                raise BillingError(
+                    "could not verify match billing; cancellation was not performed",
+                    502, "billing_storage_error") from exc
+            legacy_missing_billing = True
+            charge = None
+        except Exception as exc:
+            raise BillingError(
+                "could not verify match billing; cancellation was not performed",
+                502, "billing_storage_error") from exc
+        if charge:
+            result = self._billing_rpc("cancel_match", {"p_match_id": mid})
+            if isinstance(result, dict) and "result" in result:
+                return bool(result["result"])
+            return bool(result)
+        if legacy_missing_billing:
+            # The table may be absent while an older deployment has no billing
+            # RPC either.  Prefer the atomic RPC if it exists; only use the
+            # legacy PATCH after a specific missing-function response.
+            try:
+                result = self._rest("POST", "rpc/cancel_match",
+                                    body={"p_match_id": mid})
+            except httpx.HTTPStatusError as exc:
+                try:
+                    detail = exc.response.json() or {}
+                except ValueError:
+                    detail = {}
+                message = str(detail.get("message") or detail.get("details") or "").lower()
+                missing_function = (
+                    detail.get("code") in ("PGRST202", "42883")
+                    or ("function" in message
+                        and ("not found" in message or "does not exist" in message))
+                )
+                if not missing_function:
+                    raise BillingError(
+                        "could not cancel match safely; billing operation failed",
+                        502, "billing_storage_error") from exc
+            else:
+                if isinstance(result, dict) and "result" in result:
+                    return bool(result["result"])
+                if isinstance(result, list) and result:
+                    result = result[0]
+                return bool(result.get("result") if isinstance(result, dict) else result)
         rows = self._rest(
             "PATCH", "matches",
             params={"id": f"eq.{mid}", "status": "in.(queued,running)"},
@@ -177,6 +313,12 @@ class SupabaseStorage:
                 "completion_tokens_b", "api_calls_a", "api_calls_b")},
             "usage_complete_a": bool(prov.get("usage_complete_a",True)),
             "usage_complete_b": bool(prov.get("usage_complete_b",True)),
+            "paid_calls_a": int(prov.get("paid_calls_a") or 0),
+            "paid_calls_b": int(prov.get("paid_calls_b") or 0),
+            # Distinguish real zero usage from an unrecorded legacy row.
+            # Settlement must not mistake a crash before provenance persistence
+            # for a completely free match.
+            "billing_usage_recorded": True,
         }
         for k in ("models_used_a", "models_used_b"):
             if prov.get(k):
@@ -199,13 +341,68 @@ class SupabaseStorage:
                    body={"status": status, "error": error})
 
     def cleanup_stale_matches(self, error_msg="Server restarted while match was in progress"):
-        """Clean up matches that were left in 'queued' or 'running' state across server restarts."""
-        try:
-            self._rest("PATCH", "matches",
-                       params={"status": "in.(queued,running)"},
-                       body={"status": "error", "error": error_msg})
-        except Exception as e:
-            print(f"[storage] cleanup_stale_matches warning: {e}")
+        """Fail stale rows/tournaments and settle their reservations safely.
+
+        The RPCs are idempotent, so an interrupted cleanup can be retried on
+        the next process start.  A failed settlement deliberately leaves that
+        row queued/running for the next attempt instead of stranding a hold
+        behind an error status.  Error rows with no usage marker fail closed;
+        they are not blanket-refunded as though no provider call occurred.
+        """
+        from billing import finalize_match
+
+        # Page both queries: a server-capped response must not hide a stale
+        # match or an interrupted bracket that still owns credits.
+        stale_rows = self._paged("matches", params={
+            "status": "in.(queued,running)", "order": "id.asc",
+        }) or []
+        # Include done/error rows with an unfinished hold: finish_match can
+        # commit just before a process crash, before settlement's finally.
+        reserved_rows = self._paged("match_charges", params={
+            "status": "eq.reserved", "select": "match_id,tournament_id",
+            "order": "match_id.asc",
+        }) or []
+        active_tournaments = self._paged("tournaments", params={
+            "status": "in.(queued,running)", "select": "id", "order": "id.asc",
+        }) or []
+        reserved = {row["match_id"]: row for row in reserved_rows}
+        rows_by_id = {row["id"]: row for row in stale_rows}
+        failures = []
+        for mid in reserved:
+            if mid not in rows_by_id:
+                row = self.get_match(mid)
+                if row:
+                    rows_by_id[mid] = row
+                else:
+                    failures.append((mid, "match row missing for reserved charge"))
+        # Include brackets interrupted before their first fight could create
+        # a charge row, as well as brackets found through match_charges.
+        tournament_ids = {row["id"] for row in active_tournaments}
+        for mid, row in rows_by_id.items():
+            try:
+                charge = reserved.get(mid)
+                stale = row.get("status") in ("queued", "running")
+                if charge:
+                    if row.get("status") == "queued":
+                        self.settle_match_charge(mid, 0)
+                    else:
+                        finalize_match(self, mid, row, None, None)
+                if stale:
+                    self._rest("PATCH", "matches", params={"id": f"eq.{mid}"},
+                               body={"status": "error", "error": error_msg})
+            except Exception as exc:
+                failures.append((mid, exc))
+                print(f"[storage] cleanup billing failed for {mid}: {exc}")
+        for tid in tournament_ids:
+            try:
+                self.abort_tournament_billing(tid)
+                self.set_tournament_status(tid, "error", error_msg)
+            except Exception as exc:
+                failures.append((tid, exc))
+                print(f"[storage] tournament cleanup failed for {tid}: {exc}")
+        if failures:
+            raise RuntimeError(
+                f"cleanup could not settle {len(failures)} stale billing row(s)")
 
     def finish_match(self, mid, winner_side, method, turns, replay,
                      commentary=None, provenance=None):
@@ -583,8 +780,13 @@ class SupabaseStorage:
     # ============================================================
     # Tournaments (mirrors LocalStorage; Postgres tables in Supabase)
     # ============================================================
-    def create_tournament(self, name, models, weapon, sharp, arena, mode):
+    def create_tournament(self, name, models, weapon, sharp, arena, mode,
+                          billing=None, return_info=False):
         tid = uuid.uuid4().hex[:12]
+        if billing is not None and not (billing.get("quote") or {}).get("platform_paid"):
+            # Free/scripted brackets use the ordinary anonymous table insert;
+            # tournament_billing is exclusively for verified paid accounts.
+            billing = None
         body = {
             "id": tid, "created": time.time(), "name": name,
             "size": len(models), "weapon": weapon,
@@ -592,8 +794,36 @@ class SupabaseStorage:
             "status": "queued", "current_round": 0,
             "models": json.dumps(models),
         }
+        if billing is not None:
+            result = self._billing_rpc("create_tournament_with_billing", {
+                "p_tournament": body, "p_billing": billing,
+            })
+            if return_info:
+                return result
+            return result["tournament_id"]
         self._rest("POST", "tournaments", body=body)
+        if return_info:
+            return {"tournament_id": tid, "created": True}
         return tid
+
+    def get_tournament_billing(self, tid):
+        rows = self._rest("GET", "tournament_billing", params={
+            "tournament_id": f"eq.{tid}", "limit": "1",
+        })
+        if not rows:
+            return None
+        out = dict(rows[0])
+        if isinstance(out.get("quote"), str):
+            try:
+                out["quote"] = json.loads(out["quote"])
+            except (TypeError, ValueError):
+                out["quote"] = {}
+        return out
+
+    def abort_tournament_billing(self, tid):
+        return self._billing_rpc("abort_tournament_billing", {
+            "p_tournament_id": tid,
+        })
 
     def set_tournament_status(self, tid, status, error=None):
         self._rest("PATCH", "tournaments", params={"id": f"eq.{tid}"},

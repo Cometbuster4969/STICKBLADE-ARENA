@@ -20,6 +20,7 @@ const LINKS = [
   ["/dashboard", "🧪 Dataset"],
   ["/research", "📄 Research"],
   ["/status", "🟢 Status"],
+  ["/account", "👤 Account"],
   ["/trust", "🔒 Trust"],
 ];
 
@@ -73,6 +74,7 @@ export function SiteFooter() {
         <Link href="/reproducibility">Reproducibility</Link>
         <Link href="/limitations">Limitations</Link>
         <Link href="/status">Status</Link>
+        <Link href="/account">Account &amp; credits</Link>
         <Link href="/trust">Trust &amp; privacy</Link>
         <a href="https://github.com/Cometbuster4969/STICKBLADE-ARENA"
            target="_blank" rel="noreferrer">⭐ github</a>

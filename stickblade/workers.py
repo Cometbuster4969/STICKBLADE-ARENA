@@ -13,8 +13,10 @@ from __future__ import annotations
 
 import os
 import threading
+import uuid
 
 import config as C
+import billing as billing_service
 
 from runtime import (
     store, jobs, tournament_jobs, MATCH_MODES, MATCH_FLIP, MATCH_API_KEYS,
@@ -30,6 +32,40 @@ def deadline_seconds_for(weapon: str) -> int:
     from benchmark import match_rules_spec
     ceilings = match_rules_spec()["wall_clock_ceiling_s"]
     return int(ceilings["bow"] if weapon == "bow" else ceilings["melee"])
+
+
+def _bool_flag(value) -> bool:
+    if isinstance(value, str):
+        return value.strip().lower() in ("1", "true", "yes", "t")
+    return bool(value)
+
+
+def _settle_cancelled_match(store, mid, match_row):
+    """Finish a cancellation without leaving a queued/running row active.
+
+    The cancellation API normally performs the queued refund itself.  This
+    defensive path also handles a cancellation flag racing with the worker's
+    initial status update: refund a still-queued hold, then persist the error
+    state before usage-based settlement.
+    """
+    try:
+        current = store.get_match(mid) or match_row
+    except Exception:
+        current = match_row
+    status = current.get("status")
+    if status == "queued":
+        try:
+            store.settle_match_charge(mid, 0)
+        except Exception as exc:
+            print(f"[billing] queued cancellation refund failed for {mid}: "
+                  f"{_safe_err(exc)}")
+    if status in ("queued", "running"):
+        try:
+            store.set_status(mid, "error", "cancelled by user")
+            current = store.get_match(mid) or current
+        except Exception as exc:
+            print(f"[billing] cancellation status failed for {mid}: {_safe_err(exc)}")
+    billing_service.finalize_match(store, mid, current, None, None)
 
 
 def _rollback_unplayed_turn(match) -> None:
@@ -54,12 +90,106 @@ def run_simulation(mid):
     from recorder import ReplayRecorder, RecordingFX
 
     m = store.get_match(mid)
+    match = None
+    # Provenance is built on the normal completion path.  Keep it initialized
+    # so an exception during brain construction/first turn still reaches the
+    # billing finally block without an unbound-local failure.
+    prov = None
+    charge = None
     if m is None:
+        # No brain was constructed, so no provider call can have occurred.
+        billing_service.finalize_match(store, mid, None, None, None)
         raise RuntimeError(f"match row {mid} not found in storage")
-    store.set_status(mid, "running")
-    _live_init(mid)          # wait-screen listeners start seeing turn/quip updates
-    _live_set(mid, queue_pos=0)  # by definition — we just dequeued this one
     try:
+        if callable(getattr(store, "get_match_charge", None)):
+            charge = store.get_match_charge(mid)
+        # Finished and errored rows are never executed a second time.  In
+        # particular, a retry must not make new provider calls after a charge
+        # was already settled or after a worker already recorded an error.
+        if m.get("status") == "done":
+            billing_service.finalize_match(store, mid, m, None, None)
+            return
+        if m.get("status") == "error":
+            billing_service.finalize_match(store, mid, m, None, None)
+            return
+        if m.get("status") not in ("queued", "running"):
+            billing_service.finalize_match(store, mid, m, None, None)
+            return
+        if charge and charge.get("status") not in (None, "reserved"):
+            store.set_status(
+                mid, "error", "match billing already settled; refusing to rerun")
+            billing_service.finalize_match(store, mid, m, None, None)
+            return
+
+        mm = MATCH_MODES.get(mid, {})
+        in_memory_billing = mm.get("billing") or {}
+        charge_byok = _bool_flag((charge or {}).get("byok"))
+        billing_byok = charge_byok or _bool_flag(in_memory_billing.get("byok"))
+        platform_paid = bool(
+            (charge and int(charge.get("reserved_cost") or 0) > 0)
+            or in_memory_billing.get("platform_paid"))
+        if platform_paid and not charge:
+            raise billing_service.BillingError(
+                "paid match has no durable credit reservation", 409,
+                "missing_credit_reservation")
+
+        # A BYOK-only paid match has no match_charges row.  The durable flag
+        # is therefore checked in addition to the in-memory quote.  Never
+        # silently substitute the server's OpenRouter key after a restart.
+        needs_byok_key = False
+        if billing_byok or _bool_flag(m.get("byok_requested")):
+            from model_access import access_for, byok_eligible
+            for model_id in (m.get("model_a"), m.get("model_b")):
+                try:
+                    paid = access_for(model_id).get("tier") == "paid"
+                except Exception:
+                    paid = True  # malformed policy fails closed
+                if paid and byok_eligible(model_id):
+                    needs_byok_key = True
+                    break
+        if needs_byok_key and not MATCH_API_KEYS.get(mid):
+            # No provider brain has been constructed on this attempt.  Queued
+            # rows can be refunded explicitly; running rows without a usage
+            # marker fail closed in finalize_match.
+            if m.get("status") == "queued":
+                billing_service.finalize_match(
+                    store, mid, m, None,
+                    {"paid_calls_a": 0, "paid_calls_b": 0})
+            else:
+                billing_service.finalize_match(store, mid, m, None, None)
+            store.set_status(
+                mid, "error", "BYOK key unavailable; match was not resumed")
+            return
+        if m.get("status") == "running":
+            # A second invocation is a retry, not a new fight.  Reconcile the
+            # durable usage and stop rather than spending the reservation on a
+            # duplicate provider ladder.
+            billing_service.finalize_match(store, mid, m, None, None)
+            store.set_status(
+                mid, "error", "interrupted match was not resumed")
+            return
+
+        # Re-check immediately before the state transition.  A cancellation
+        # committed after the initial row read must win over this update.
+        try:
+            cancelled_now = store.is_cancelled(mid)
+        except Exception:
+            cancelled_now = False
+        if cancelled_now:
+            _settle_cancelled_match(store, mid, m)
+            return
+        store.set_status(mid, "running")
+        _live_init(mid)      # wait-screen listeners start seeing turn/quip updates
+        _live_set(mid, queue_pos=0)  # by definition — we just dequeued this one
+        try:
+            cancelled_now = store.is_cancelled(mid)
+        except Exception:
+            # The normal polling loop below handles transient cancel-store
+            # failures; do not turn one into a provider call or a charge.
+            cancelled_now = False
+        if cancelled_now:
+            _settle_cancelled_match(store, mid, m)
+            return
         if not pygame.get_init():
             pygame.init()
             pygame.display.set_mode((C.WIDTH, C.HEIGHT))
@@ -82,7 +212,6 @@ def run_simulation(mid):
             slot_left, slot_right = m["model_b"], m["model_a"]
         else:
             slot_left, slot_right = m["model_a"], m["model_b"]
-        mm = MATCH_MODES.get(mid, {})
         # BYOK: consume the per-match key (if any) and pass into Match.
         # Popping here (not in finally) means we never re-read the key
         # even if the sim somehow got restarted for the same mid.
@@ -98,6 +227,67 @@ def run_simulation(mid):
         match_length = mm.get("match_length") or _row_get(m, "match_length") or "full"
         fallback_policy = (mm.get("fallback_policy")
                            or _row_get(m, "fallback_policy") or "strict")
+
+        # Recreate the non-secret authorization context after a restart from
+        # the private charge row.  The in-memory dict is preferred when it
+        # has the original request quote; the durable row is authoritative
+        # for costs and the paid-model allowlist.
+        base_billing = dict(mm.get("billing") or {})
+        if charge:
+            allowed = charge.get("allowed_paid_models") or []
+            if isinstance(allowed, str):
+                import json as _json
+                try:
+                    allowed = _json.loads(allowed)
+                except (TypeError, ValueError):
+                    allowed = []
+            byok_value = charge.get("byok", False)
+            if isinstance(byok_value, str):
+                byok_value = byok_value.lower() in ("1", "true", "yes")
+            base_billing = {
+                **base_billing,
+                "platform_paid": int(charge.get("reserved_cost") or 0) > 0,
+                "allowed_paid_models": list(allowed),
+                "byok": bool(byok_value),
+                "cost_a": int(charge.get("cost_a") or 0),
+                "cost_b": int(charge.get("cost_b") or 0),
+                "reserved_cost": int(charge.get("reserved_cost") or 0),
+                "model_a": charge.get("model_a") or m.get("model_a"),
+                "model_b": charge.get("model_b") or m.get("model_b"),
+                "tournament_id": charge.get("tournament_id"),
+            }
+        # A BYOK-only match has no match_charges row.  If this is a restart
+        # with the key restored by an embedding process but MATCH_MODES was
+        # lost, rebuild the non-secret authorization context from the durable
+        # request instead of constructing an unscoped brain.  A mixed match
+        # that still needs platform credits must have a durable reservation.
+        if not base_billing and _bool_flag(m.get("byok_requested")):
+            from model_access import quote_for_models
+            durable_quote = quote_for_models(
+                m["model_a"], m["model_b"], byok=True)
+            if durable_quote["platform_paid"]:
+                raise billing_service.BillingError(
+                    "paid match has no durable credit reservation", 409,
+                    "missing_credit_reservation")
+            durable_costs = {
+                slot["slot"]: slot["credits"]
+                for slot in durable_quote["paid_slots"]
+            }
+            base_billing = {
+                "platform_paid": False,
+                "allowed_paid_models": durable_quote["allowed_paid_models"],
+                "byok": True,
+                "model_a": m["model_a"], "model_b": m["model_b"],
+                "cost_a": durable_costs.get("a", 0),
+                "cost_b": durable_costs.get("b", 0),
+                "reserved_cost": 0,
+            }
+        fighter_billing = None
+        if base_billing:
+            base_billing.setdefault("model_a", m.get("model_a"))
+            base_billing.setdefault("model_b", m.get("model_b"))
+            fighter_billing = billing_service.fighter_billing_contexts(
+                base_billing, mid, m["model_a"], m["model_b"], flip)
         match = Match(slot_left, slot_right, sharp, fx,
                       log_path=os.path.join(store.root, f"log_{mid}.json"),
                       mode=mode,
@@ -107,7 +297,8 @@ def run_simulation(mid):
                       api_key=byok,
                       seed=seed,
                       match_length=match_length,
-                      fallback_policy=fallback_policy)
+                      fallback_policy=fallback_policy,
+                      billing=fighter_billing)
         # blind mode: hide model identity in the replay itself
         if m["blind"]:
             match.f1.name = match.b1.label = BLIND_NAMES["a"]
@@ -312,8 +503,50 @@ def run_simulation(mid):
         traceback.print_exc()
         _obs_bump("matches_error")
         _obs_error(e, "run_simulation")
+        if match is None and m.get("status") == "queued":
+            # A queued row has not started a provider ladder, and Match's brain
+            # constructors do not make provider requests.  Record an explicit
+            # zero so a constructor/setup failure refunds the hold.  A running
+            # or error row may already contain usage from an earlier attempt;
+            # if setup/charge lookup failed, leave provenance unknown so the
+            # settlement path consumes the hold rather than inventing a refund.
+            prov = {"paid_calls_a": 0, "paid_calls_b": 0}
+        else:
+            prov = None
         store.set_status(mid, "error", _safe_err(e))
     finally:
+        # Settle exactly once from actual authorized paid calls.  This runs on
+        # success, provider error, cancellation and construction failure;
+        # unused reservations are refunded rather than becoming a free fight.
+        try:
+            try:
+                current = store.get_match(mid) or m
+            except Exception:
+                current = m
+            if match is not None:
+                if prov is None:
+                    try:
+                        prov = match.build_provenance()
+                    except Exception:
+                        prov = None
+                if prov is not None and current.get("status") != "done":
+                    # Persist usage before settlement, including error paths.
+                    # The marker lets a later process distinguish a real zero
+                    # from a crash before provenance was written.
+                    try:
+                        store.set_provenance(mid, prov)
+                        current = store.get_match(mid) or current
+                    except Exception as provenance_error:
+                        print(f"[billing] provenance persistence failed for {mid}: "
+                              f"{_safe_err(provenance_error)}")
+            if m.get("status") != "done" or match is not None:
+                billing_service.finalize_match(
+                    store, mid, current, match, prov)
+        except Exception as billing_error:
+            # Never hide the original simulation outcome, but make a billing
+            # failure visible to the operator instead of silently stranding
+            # credits in 'reserved'.
+            print(f"[billing] settlement failed for {mid}: {_safe_err(billing_error)}")
         # Free the per-match config dict now that the sim is done. Without
         # this, MATCH_MODES grew unbounded for the life of the process
         # (~300 bytes/match, small but real on a long-running instance).
@@ -380,12 +613,61 @@ def _run_one_tournament_match(t, round_n, slot, model_a, model_b):
     weapon = t.get("weapon") or "sword"
     t_mode = t.get("mode", "macro")
     t_arena = t.get("arena", "normal")
-    mid = store.create_match(model_a, model_b, sharp, blind=False,
-                             weapon=weapon, mode=t_mode, arena=t_arena)
+    tournament_billing = None
+    if callable(getattr(store, "get_tournament_billing", None)):
+        tournament_billing = store.get_tournament_billing(t["id"])
+    context = None
+    mid = None
+    if tournament_billing:
+        quote = tournament_billing.get("quote") or {}
+        user = {"id": tournament_billing["user_id"],
+                "email": tournament_billing.get("email"),
+                "email_verified": bool(tournament_billing.get("email_verified"))}
+        # Quote the actual pair again.  Never trust a price or paid roster
+        # supplied by the worker/browser; only the admission quote authorizes
+        # models, and the storage transaction reserves the exact fight cost.
+        from model_access import quote_for_models
+        fight_quote = quote_for_models(model_a, model_b, byok=False)
+        if fight_quote["platform_paid"]:
+            # A bracket position has one stable fight identity.  If a worker
+            # retries after an ambiguous database/worker failure, the storage
+            # idempotency key returns this same match instead of charging a
+            # second hold for the same round and slot.
+            mid = uuid.uuid5(
+                uuid.NAMESPACE_URL,
+                f"stickblade:tournament:{t['id']}:{round_n}:{slot}",
+            ).hex[:12]
+            context = billing_service.tournament_match_billing(
+                quote, user, model_a, model_b, t["id"], mid, round_n, slot)
+            info = store.create_match(
+                model_a, model_b, sharp, blind=False, weapon=weapon,
+                mode=t_mode, arena=t_arena, match_id=mid,
+                billing=context, return_info=True)
+            mid = info["match_id"]
+        else:
+            # A later free-vs-free fight needs no credit hold, but still gets
+            # an authorization context so no paid buddy can appear silently.
+            mid = store.create_match(model_a, model_b, sharp, blind=False,
+                                     weapon=weapon, mode=t_mode, arena=t_arena)
+            context = {
+                "platform_paid": False, "allowed_paid_models": [],
+                "byok": False, "model_a": model_a, "model_b": model_b,
+                "cost_a": 0, "cost_b": 0, "reserved_cost": 0,
+                "tournament_id": t["id"],
+            }
+    else:
+        # Legacy/free brackets remain anonymous and use the original path.
+        mid = store.create_match(model_a, model_b, sharp, blind=False,
+                                 weapon=weapon, mode=t_mode, arena=t_arena)
     # Same arena / mode for the whole tournament — MATCH_MODES is the
     # in-memory routing dict for the sim worker; the persistent match
     # row now also carries mode/arena for correct elo cell attribution.
-    MATCH_MODES[mid] = {"mode": t_mode, "weapon": weapon, "arena":  t_arena}
+    MATCH_MODES[mid] = {"mode": t_mode, "weapon": weapon, "arena": t_arena,
+                        "billing": context or {
+                            "platform_paid": False, "allowed_paid_models": [],
+                            "byok": False, "model_a": model_a, "model_b": model_b,
+                            "cost_a": 0, "cost_b": 0, "reserved_cost": 0,
+                        }}
     # Tournaments are not user-voted, so we always use flip=False — the
     # bracket viewer cares about model identity, not blind canvas slots.
     MATCH_FLIP[mid] = False
@@ -394,8 +676,15 @@ def _run_one_tournament_match(t, round_n, slot, model_a, model_b):
     # match queue) so we don't deadlock if the queue is busy.
     run_simulation(mid)
     m = store.get_match(mid)
+    if m is None:
+        raise RuntimeError(f"tournament match {mid} disappeared")
     if m["status"] != "done":
-        # error / timeout — seed-1 (higher seed) advances by default
+        if tournament_billing:
+            # Do not keep spending later-round reservations after a paid fight
+            # fails.  run_tournament will abort and refund unplayed holds.
+            raise RuntimeError(f"paid tournament fight {mid} failed")
+        # Preserve the historical anonymous/scripted bracket behavior:
+        # seed-1 (higher seed) advances by default on error / timeout.
         return model_a
     winner_side = m["winner_side"]
     if winner_side == "a":  return model_a
@@ -408,8 +697,8 @@ def run_tournament(tid):
     t = store.get_tournament(tid)
     if not t:
         return
-    store.set_tournament_status(tid, "running")
     try:
+        store.set_tournament_status(tid, "running")
         round_models = _adjust_round_seeding(t["models"])
         round_n = 1
         max_rounds = (t["size"]).bit_length() - 1  # 4 -> 2, 8 -> 3
@@ -447,6 +736,13 @@ def run_tournament(tid):
     except Exception as e:
         import traceback
         traceback.print_exc()
+        # Refund any queued/unplayed fight reservations before marking the
+        # bracket failed.  Already-settled fights keep their actual charge.
+        try:
+            if callable(getattr(store, "abort_tournament_billing", None)):
+                store.abort_tournament_billing(tid)
+        except Exception as billing_error:
+            print(f"[billing] tournament cleanup failed for {tid}: {_safe_err(billing_error)}")
         store.set_tournament_status(tid, "error", _safe_err(e))
 
 

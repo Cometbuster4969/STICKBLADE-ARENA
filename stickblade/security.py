@@ -158,17 +158,23 @@ def check_vote_allowed(request: Request):
         raise HTTPException(429, f"vote limit reached; retry in {retry}s")
 
 
-def check_model_spend_policy(model_id: str, roster: dict):
-    """Custom (non-roster) ids may only be free models unless explicitly
-    allowed — stops strangers from burning credits on expensive models."""
+def check_model_spend_policy(model_id: str, roster: dict, byok: bool = False):
+    """Restrict custom IDs without confusing BYOK with platform billing.
+
+    Roster models return here and are authorized separately by the billing
+    layer.  A request-scoped OpenRouter key may pay for a custom OpenRouter
+    model directly; it must never authorize a Groq model through the server's
+    Groq key.
+    """
     if model_id in roster or model_id.startswith("mock:"):
+        return
+    if byok and "/" in model_id and not model_id.startswith("groq:"):
         return
     if ALLOW_PAID_CUSTOM:
         return
     if not model_id.endswith(":free"):
         raise HTTPException(
-            400, "custom models must end in ':free' "
-                 "(set ALLOW_PAID_CUSTOM=1 server-side to lift this)")
+            400, "custom models must end in ':free' or use an OpenRouter BYOK key")
 
 
 SECURITY_HEADERS = {

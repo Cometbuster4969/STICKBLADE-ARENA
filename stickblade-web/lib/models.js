@@ -88,7 +88,7 @@ export function normalizeModel(m) {
       (noApi ? "scripted" : id.startsWith("groq:") ? "groq" : "openrouter"),
     tier:
       m.tier ??
-      (noApi ? "no-api" : id.endsWith(":free") ? "free" : "paid"),
+      (noApi ? "no-api" : (id === "openrouter/free" || id.endsWith(":free")) ? "free" : "paid"),
     modes:
       m.modes ??
       (id.startsWith("bot:") ? ["macro"] : ["macro", "joint"]),

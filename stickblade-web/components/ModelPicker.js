@@ -131,6 +131,16 @@ export default function ModelPicker({ label, slotIndex, models, value, custom,
               {picked.tier === "free" ? "free tier" : "paid"}
             </span>
           )}
+          {picked.tier === "paid" && picked.credit_cost != null && (
+            <span className="badge warn" title="Platform credit reservation for this fighter">
+              {picked.credit_cost} credits
+            </span>
+          )}
+          {picked.tier === "paid" && picked.available === false && (
+            <span className="badge off" title="The deployment owner has not configured a positive credit price">
+              pricing unavailable
+            </span>
+          )}
         </div>
       )}
       {isCustom && (

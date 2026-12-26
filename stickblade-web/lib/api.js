@@ -1,3 +1,5 @@
+import { getAccessToken } from "@/lib/auth";
+
 // Empty base = same-origin. The Next server proxies /api/* to the backend
 // (see next.config.mjs rewrites), so the browser never needs to know the
 // backend's host — which is what makes preview URLs, LAN testing and local
@@ -5,12 +7,26 @@
 // talk to a backend on another origin.
 const BASE = (process.env.NEXT_PUBLIC_API_BASE || "").replace(/\/+$/, "");
 
-export async function api(path, opts) {
-  const r = await fetch(`${BASE}/api${path}`, opts);
+export async function api(path, opts = {}) {
+  const { auth = false, headers: suppliedHeaders, ...fetchOpts } = opts;
+  const headers = new Headers(suppliedHeaders || {});
+  if (auth) {
+    const token = await getAccessToken();
+    if (token) headers.set("Authorization", `Bearer ${token}`);
+  }
+  const r = await fetch(`${BASE}/api${path}`, { ...fetchOpts, headers });
   if (!r.ok) {
     let msg = r.statusText;
-    try { msg = (await r.json()).detail || msg; } catch {}
-    throw new Error(msg);
+    let code = null;
+    try {
+      const data = await r.json();
+      msg = typeof data.detail === "string" ? data.detail : msg;
+      code = data.code || null;
+    } catch {}
+    const error = new Error(msg);
+    error.code = code;
+    error.status = r.status;
+    throw error;
   }
   return r.json();
 }
@@ -145,12 +161,16 @@ export const getHeadToHead = (a, b) => {
   return api(`/head_to_head?${q.toString()}`);
 };
 export const getReplay = (id) => api(`/replay/${id}`);
-export const createMatch = (body) =>
-  api("/match", {
+export const createMatch = (body, options = {}) => {
+  const headers = { "Content-Type": "application/json" };
+  if (options.idempotencyKey) headers["Idempotency-Key"] = options.idempotencyKey;
+  return api("/match", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers,
     body: JSON.stringify(body),
+    auth: true,
   });
+};
 /**
  * Cast a vote.
  *
@@ -207,12 +227,26 @@ export async function getDemoReplay() {
 }
 
 // ---------- Tournaments ----------
-export const createTournament = (body) =>
-  api("/tournament", {
+export const createTournament = (body, options = {}) => {
+  const headers = { "Content-Type": "application/json" };
+  if (options.idempotencyKey) headers["Idempotency-Key"] = options.idempotencyKey;
+  return api("/tournament", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers,
     body: JSON.stringify(body),
+    auth: true,
   });
+};
 
 export const getTournament = (id) => api(`/tournament/${id}`);
 export const listTournaments = () => api("/tournaments");
+
+// ---------- Optional paid account / Stripe Checkout ----------
+export const getMe = () => api("/me", { auth: true });
+export const getBillingPacks = () => api("/billing/packs");
+export const createCheckout = (packId) => api("/billing/checkout", {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ pack_id: packId }),
+  auth: true,
+});

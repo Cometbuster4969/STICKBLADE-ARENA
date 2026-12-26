@@ -22,6 +22,7 @@ import FAQ from "@/components/FAQ";
 import { readByokKey, readByokEnabled } from "@/lib/byok";
 import { normalizeModel } from "@/lib/models";
 import { readPredictStreak, writePredictStreak } from "@/lib/prefs";
+import { requestKey, clearRequestKey } from "@/lib/idempotency";
 import { getModels, createMatch, getMatch, getReplay, postVote,
          getLeaderboard, getLeaderboardObjective, startKeepalive,
          getIntegrity, getDataQuality } from "@/lib/api";
@@ -113,6 +114,7 @@ export default function Home() {
   const [lastPredWasCorrect, setLastPredWasCorrect] = useState(null);
 
   const setupRef = useRef(null);
+  const matchRequestRef = useRef({ key: null, body: null });
 
   // Keep the backend awake while this tab is open (cold-start mitigation).
   useEffect(() => startKeepalive(), []);
@@ -218,7 +220,7 @@ export default function Home() {
     }
     try {
       const byok = (readByokEnabled() && readByokKey()) ? { api_key: readByokKey() } : {};
-      const res = await createMatch({
+      const body = {
         model_a: modelA, model_b: modelB, sharp, blind: true,
         mode, weapon, arena, blindfolded, ...byok,
         // Frozen-spec fields. Seeded matches are reproducible from the
@@ -226,7 +228,11 @@ export default function Home() {
         match_length: matchLength,
         fallback_policy: fallbackPolicy,
         seed: seed === "" ? null : Number(seed),
+      };
+      const res = await createMatch(body, {
+        idempotencyKey: requestKey(matchRequestRef, body),
       });
+      clearRequestKey(matchRequestRef);
       setMatchId(res.match_id);
       setCancelToken(res.cancel_token || null);
       setStatus("running");
@@ -352,7 +358,8 @@ export default function Home() {
 
       {error && (
         <div className="panel" style={{ borderColor: "var(--red)" }} role="alert">
-          <b style={{ color: "var(--red-2)" }}>Error:</b> {error}
+          <b style={{ color: "var(--red-2)" }}>Error:</b> {error}{" "}
+          <a href="/account" style={{ color: "var(--gold)" }}>Account &amp; credits</a>
         </div>
       )}
 
